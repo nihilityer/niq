@@ -1,0 +1,91 @@
+[workspace]
+resolver = "2"
+members = [
+    "apps/*",
+    "crates/*",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["nihilityer <nihilityer@mail.nihilityer.top>"]
+license = "MIT"
+readme = "README.md"
+
+[workspace.dependencies]
+nihility-iq-gguf = { path = "crates/gguf" }
+nihility-iq-engine = { path = "crates/engine" }
+
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "original-uri", "query", "tokio"] }
+bytemuck = { version = "1.25", default-features = false, features = ["derive"] }
+clap = { version = "4.6", default-features = false, features = ["std", "color", "help", "usage", "error-context", "suggestions", "derive", "env"] }
+fancy-regex = { version = "0.14", default-features = false, features = ["std", "unicode", "perf"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink", "async-await"] }
+half = { version = "2.7", default-features = false, features = ["std"] }
+memmap2 = { version = "0.9", default-features = false, features = [] }
+rayon = { version = "1.11", default-features = false, features = [] }
+serde ={ version = "1.0", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1.0", default-features = false, features = ["std"] }
+thiserror = { version = "2.0", default-features = false, features = ["std"] }
+tokio = { version = "1.53", default-features = false, features = ["rt-multi-thread", "macros", "sync", "net", "time", "signal"] }
+tracing = { version = "0.1", default-features = false, features = ["std", "attributes"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "ansi", "registry", "smallvec", "tracing-log", "env-filter"] }
+wgpu = { version = "27.0", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
+
+[workspace.lints.rust]
+missing_docs = "deny"
+dead_code = "deny"
+unsafe_code = "deny"
+unused_imports = "deny"
+unused_variables = "deny"
+unused_must_use = "deny"
+missing_copy_implementations = "deny"
+missing_debug_implementations = "deny"
+elided_lifetimes_in_paths = "deny"
+variant_size_differences = "deny"
+let_underscore_drop = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"
+mod_module_files = "deny"
+let_underscore_must_use = "deny"
+disallowed_methods = "deny"
+
+missing_safety_doc = "deny"
+
+missing_errors_doc = "deny"
+missing_panics_doc = "deny"
+doc_markdown = "deny"
+
+needless_pass_by_value = "deny"
+clone_on_copy = "deny"
+must_use_candidate = "deny"
+missing_const_for_fn = "deny"
+
+redundant_pub_crate = "deny"
+use_self = "deny"
+semicolon_if_nothing_returned = "deny"
+if_not_else = "deny"
+string_lit_as_bytes = "deny"
+module_inception = "deny"
+
+cast_lossless = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+
+too_many_arguments = "deny"
+cognitive_complexity = "deny"
+
+[profile.dev]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"

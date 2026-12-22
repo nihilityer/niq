@@ -1,0 +1,360 @@
+//! `OpenAI` 兼容 HTTP/SSE 服务。
+
+mod respond;
+pub mod stream;
+pub mod types;
+mod worker;
+
+use axum::Router;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Json, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use nihility_iq_engine::chat::{TemplateOptions, encode_chat};
+use nihility_iq_engine::sampler::SampleParams;
+use nihility_iq_engine::tokenizer::Tokenizer;
+use respond::{StreamSetup, respond};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+use stream::{DeltaMsg, StreamMode};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use types::{
+    ChatRequest, CompletionRequest, ErrorBody, ErrorResponse, ModelItem, ModelsResponse, StopField,
+};
+use worker::{GenerateJob, MetricsSnapshot, spawn_worker};
+
+/// 服务启动参数。
+#[derive(Debug, Clone)]
+pub struct ServeOptions {
+    /// 监听地址
+    pub host: String,
+    /// 监听端口
+    pub port: u16,
+    /// 模型路径
+    pub model_path: PathBuf,
+    /// 最大上下文长度
+    pub max_ctx: usize,
+    /// 显存专家缓存预算（GB）
+    pub expert_cache_gb: f64,
+    /// 模型对外标识
+    pub model_id: String,
+    /// 可选 API Key
+    pub api_key: Option<String>,
+    /// 默认采样参数
+    pub sample: SampleParams,
+}
+
+struct AppState {
+    ready: Arc<AtomicBool>,
+    jobs: Arc<Mutex<std::sync::mpsc::Sender<GenerateJob>>>,
+    metrics: Arc<Mutex<MetricsSnapshot>>,
+    tokenizer: Arc<Tokenizer>,
+    max_ctx: usize,
+    model_id: String,
+    api_key: Option<String>,
+    sample: SampleParams,
+    created: u64,
+    req_seq: std::sync::atomic::AtomicU64,
+}
+
+fn next_req_id(state: &AppState) -> String {
+    let n = state.req_seq.fetch_add(1, Ordering::Relaxed);
+    format!("req-{n:016x}")
+}
+
+fn epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn err_resp(status: StatusCode, message: impl Into<String>, kind: &'static str) -> Response {
+    (
+        status,
+        Json(ErrorResponse {
+            error: ErrorBody {
+                message: message.into(),
+                kind,
+                param: None,
+                code: None,
+            },
+        }),
+    )
+        .into_response()
+}
+
+fn auth_guard(state: &AppState, headers: &HeaderMap) -> Option<Response> {
+    let expected = state.api_key.as_deref()?;
+    let want = format!("Bearer {expected}");
+    let ok = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == want);
+    if ok {
+        None
+    } else {
+        Some(err_resp(
+            StatusCode::UNAUTHORIZED,
+            "缺少或无效的 API Key",
+            "invalid_request_error",
+        ))
+    }
+}
+
+/// 启动服务并阻塞到退出。
+///
+/// # Errors
+/// 端口绑定失败或服务异常退出时返回错误。
+pub async fn run_server(opts: ServeOptions) -> Result<(), String> {
+    let state = spawn_worker(&opts)?;
+    let app = Router::new()
+        .route("/health", get(health))
+        .route("/v1/models", get(models))
+        .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/completions", post(completions))
+        .route("/metrics", get(metrics_handler))
+        .with_state(state);
+    let addr = format!("{}:{}", opts.host, opts.port);
+    let listener = tokio::net::TcpListener::bind(&addr)
+        .await
+        .map_err(|e| format!("绑定地址 {addr} 失败: {e}"))?;
+    tracing::info!(addr = %addr, "HTTP 服务已监听");
+    axum::serve(listener, app)
+        .await
+        .map_err(|e| format!("HTTP 服务运行失败: {e}"))
+}
+
+async fn health(State(state): State<Arc<AppState>>) -> Response {
+    if state.ready.load(Ordering::Relaxed) {
+        (StatusCode::OK, Json(serde_json::json!({"status": "ok"}))).into_response()
+    } else {
+        let msg = state
+            .metrics
+            .lock()
+            .ok()
+            .and_then(|m| m.worker_error.clone())
+            .unwrap_or_else(|| "模型加载中".to_owned());
+        err_resp(StatusCode::SERVICE_UNAVAILABLE, msg, "server_error")
+    }
+}
+
+async fn models(State(state): State<Arc<AppState>>) -> Response {
+    Json(ModelsResponse {
+        object: "list",
+        data: vec![ModelItem {
+            id: state.model_id.clone(),
+            object: "model",
+            created: state.created,
+            owned_by: "nihility-iq",
+        }],
+    })
+    .into_response()
+}
+
+async fn metrics_handler(State(state): State<Arc<AppState>>) -> Response {
+    let snapshot = state.metrics.lock().map(|m| m.clone()).unwrap_or_default();
+    Json(snapshot).into_response()
+}
+
+fn build_sample(
+    state: &AppState,
+    temp: Option<f32>,
+    top_p: Option<f32>,
+    top_k: Option<usize>,
+) -> SampleParams {
+    SampleParams {
+        temperature: temp.unwrap_or(state.sample.temperature),
+        top_k: top_k.unwrap_or(state.sample.top_k),
+        top_p: top_p.unwrap_or(state.sample.top_p),
+        min_p: state.sample.min_p,
+    }
+}
+
+fn stop_vec(s: Option<&StopField>) -> Vec<String> {
+    match s {
+        None => Vec::new(),
+        Some(StopField::One(v)) => vec![v.clone()],
+        Some(StopField::Many(v)) => v.clone(),
+    }
+}
+
+fn submit(
+    state: &AppState,
+    prompt_ids: Vec<u32>,
+    sample: SampleParams,
+    max_new: usize,
+    stop: Vec<String>,
+) -> Result<(UnboundedReceiver<DeltaMsg>, Arc<AtomicBool>), Response> {
+    if !state.ready.load(Ordering::Relaxed) {
+        return Err(err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "模型尚未加载完成",
+            "server_error",
+        ));
+    }
+    if prompt_ids.is_empty() {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "提示不能为空",
+            "invalid_request_error",
+        ));
+    }
+    if prompt_ids.len() >= state.max_ctx {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "提示长度超过模型上下文上限",
+            "invalid_request_error",
+        ));
+    }
+    let (tx, rx) = unbounded_channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let job = GenerateJob {
+        prompt_ids,
+        sample,
+        max_new: max_new.max(1),
+        stop,
+        cancel: Arc::clone(&cancel),
+        out: tx,
+    };
+    let send_res = state
+        .jobs
+        .lock()
+        .map_err(|_| {
+            err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "任务队列锁错误",
+                "server_error",
+            )
+        })?
+        .send(job);
+    match send_res {
+        Ok(()) => Ok((rx, cancel)),
+        Err(_) => Err(err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "推理线程已退出",
+            "server_error",
+        )),
+    }
+}
+
+async fn chat_completions(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    payload: Result<Json<ChatRequest>, JsonRejection>,
+) -> Response {
+    if let Some(r) = auth_guard(&state, &headers) {
+        return r;
+    }
+    let req = match payload {
+        Ok(Json(r)) => r,
+        Err(e) => {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                format!("JSON 解析失败: {e}"),
+                "invalid_request_error",
+            );
+        }
+    };
+    let mut kw = req.chat_template_kwargs.clone().unwrap_or_default();
+    if req.enable_thinking.is_some() {
+        kw.enable_thinking = req.enable_thinking;
+    }
+    if req.reasoning_effort.is_some() {
+        kw.reasoning_effort = req.reasoning_effort.clone();
+    }
+    let opts = TemplateOptions {
+        enable_thinking: kw.enable_thinking,
+        reasoning_effort: kw.reasoning_effort,
+        tools: req.tools.clone(),
+    };
+    let prompt_ids = match encode_chat(&state.tokenizer, &req.messages, &opts) {
+        Ok(ids) => ids,
+        Err(e) => return err_resp(StatusCode::BAD_REQUEST, e.message, "invalid_request_error"),
+    };
+    let sample = build_sample(&state, req.temperature, req.top_p, req.top_k);
+    let max_new = req.max_completion_tokens.or(req.max_tokens).unwrap_or(512);
+    let stop = stop_vec(req.stop.as_ref());
+    let (rx, cancel) = match submit(&state, prompt_ids, sample, max_new, stop) {
+        Ok(pair) => pair,
+        Err(r) => return r,
+    };
+    let model = req.model.unwrap_or_else(|| state.model_id.clone());
+    respond(
+        &state,
+        StreamSetup {
+            rx,
+            cancel,
+            model,
+            stream: req.stream.unwrap_or(false),
+            include_usage: req
+                .stream_options
+                .as_ref()
+                .and_then(|o| o.include_usage)
+                .unwrap_or(false),
+            mode: StreamMode::Chat,
+        },
+    )
+    .await
+}
+
+async fn completions(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    payload: Result<Json<CompletionRequest>, JsonRejection>,
+) -> Response {
+    if let Some(r) = auth_guard(&state, &headers) {
+        return r;
+    }
+    let req = match payload {
+        Ok(Json(r)) => r,
+        Err(e) => {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                format!("JSON 解析失败: {e}"),
+                "invalid_request_error",
+            );
+        }
+    };
+    let text = match &req.prompt {
+        types::PromptField::Text(s) => s.clone(),
+        types::PromptField::Batch(v) if v.len() == 1 => v[0].clone(),
+        types::PromptField::Batch(_) => {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                "当前仅支持单条 prompt",
+                "invalid_request_error",
+            );
+        }
+    };
+    let prompt_ids = match state.tokenizer.encode(&text) {
+        Ok(ids) => ids,
+        Err(e) => return err_resp(StatusCode::BAD_REQUEST, e.message, "invalid_request_error"),
+    };
+    let sample = build_sample(&state, req.temperature, req.top_p, req.top_k);
+    let max_new = req.max_tokens.unwrap_or(128);
+    let stop = stop_vec(req.stop.as_ref());
+    let (rx, cancel) = match submit(&state, prompt_ids, sample, max_new, stop) {
+        Ok(pair) => pair,
+        Err(r) => return r,
+    };
+    let model = req.model.unwrap_or_else(|| state.model_id.clone());
+    respond(
+        &state,
+        StreamSetup {
+            rx,
+            cancel,
+            model,
+            stream: req.stream.unwrap_or(false),
+            include_usage: req
+                .stream_options
+                .as_ref()
+                .and_then(|o| o.include_usage)
+                .unwrap_or(false),
+            mode: StreamMode::Completion,
+        },
+    )
+    .await
+}

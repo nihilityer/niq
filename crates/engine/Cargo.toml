@@ -1,0 +1,25 @@
+[package]
+name = "nihility-iq-engine"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+readme.workspace = true
+
+[dependencies]
+nihility-iq-gguf.workspace = true
+
+bytemuck.workspace = true
+fancy-regex.workspace = true
+futures-util.workspace = true
+half.workspace = true
+memmap2.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+wgpu.workspace = true
+
+[lints]
+workspace = true
