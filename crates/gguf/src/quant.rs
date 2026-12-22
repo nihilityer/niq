@@ -274,9 +274,46 @@ pub fn matmul_vec(
     if weight.len() < row_bytes * rows {
         return Err(GgufError::new("权重矩阵字节数不足"));
     }
+    if crate::quant_avx2::matmul_vec(dtype, weight, ne0, rows, row_bytes, x, out) {
+        return Ok(());
+    }
     for r in 0..rows {
         let row = &weight[r * row_bytes..(r + 1) * row_bytes];
         out[r] = dot_row(dtype, row, ne0, x)?;
+    }
+    Ok(())
+}
+
+/// 多 token 矩阵乘 `Y = X @ W^T`（`x` 为 `n_tok * ne0`，`out` 为 `n_tok * rows`）。
+///
+/// # Errors
+/// 形状或长度不匹配时返回错误。
+pub fn matmul_multi(
+    dtype: TensorType,
+    weight: &[u8],
+    ne0: usize,
+    rows: usize,
+    x: &[f32],
+    n_tok: usize,
+    out: &mut [f32],
+) -> Result<(), GgufError> {
+    let row_bytes = usize::try_from(
+        dtype.row_bytes(u64::try_from(ne0).map_err(|_| GgufError::new("ne0 转换失败"))?)?,
+    )
+    .map_err(|_| GgufError::new("行字节数转换失败"))?;
+    if weight.len() < row_bytes * rows || x.len() < n_tok * ne0 || out.len() < n_tok * rows {
+        return Err(GgufError::new("多 token 矩阵乘缓冲长度不足"));
+    }
+    if crate::quant_avx2::matmul_multi(dtype, weight, ne0, rows, row_bytes, x, n_tok, out) {
+        return Ok(());
+    }
+    for t in 0..n_tok {
+        let xt = &x[t * ne0..(t + 1) * ne0];
+        let yt = &mut out[t * rows..(t + 1) * rows];
+        for r in 0..rows {
+            let row = &weight[r * row_bytes..(r + 1) * row_bytes];
+            yt[r] = dot_row(dtype, row, ne0, xt)?;
+        }
     }
     Ok(())
 }

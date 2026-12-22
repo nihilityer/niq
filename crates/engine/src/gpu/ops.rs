@@ -6,7 +6,9 @@ use crate::gpu::context::GpuContext;
 use nihility_iq_gguf::format::TensorType;
 use std::sync::Arc;
 
-const PRELUDE: &str = r#"
+pub(super) const DEQ_WGSL: &str = include_str!("../../shaders/deq.wgsl");
+
+pub(super) const PRELUDE: &str = r#"
 struct Params {
     n0: u32, n1: u32, n2: u32, n3: u32,
     off0: u32, off1: u32, off2: u32, off3: u32,
@@ -48,13 +50,17 @@ pub(super) const fn ceil_div(n: u32, d: u32) -> u32 {
 pub struct Ops {
     /// 上下文
     pub ctx: Arc<GpuContext>,
+    pipe_ids: std::sync::Mutex<std::collections::HashMap<u64, Arc<wgpu::ComputePipeline>>>,
 }
 
 impl Ops {
     /// 新建算子库。
     #[must_use]
-    pub const fn new(ctx: Arc<GpuContext>) -> Self {
-        Self { ctx }
+    pub fn new(ctx: Arc<GpuContext>) -> Self {
+        Self {
+            ctx,
+            pipe_ids: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
     }
 
     pub(super) fn pipe(
@@ -63,17 +69,17 @@ impl Ops {
         entry: &str,
         extra: Option<&str>,
     ) -> Result<Arc<wgpu::ComputePipeline>, EngineError> {
+        let id = hash_key(name, entry, extra);
+        if let Ok(cache) = self.pipe_ids.lock()
+            && let Some(p) = cache.get(&id)
+        {
+            return Ok(Arc::clone(p));
+        }
         let key = match extra {
             Some(e) => format!("{name}_{e}_{entry}"),
             None => format!("{name}_{entry}"),
         };
-        let mut src = String::with_capacity(PRELUDE.len() + extra.map_or(0, str::len) + 1024);
-        src.push_str(PRELUDE);
-        if let Some(e) = extra {
-            src.push_str(e);
-            src.push('\n');
-        }
-        let body = match name {
+        let body_raw = match name {
             "gemv" => include_str!("../../shaders/gemv.wgsl").to_owned(),
             "norm" => include_str!("../../shaders/norm_rope.wgsl").to_owned(),
             "vec" => include_str!("../../shaders/vec_ops.wgsl").to_owned(),
@@ -81,13 +87,37 @@ impl Ops {
             "qsa" => include_str!("../../shaders/qsa.wgsl").to_owned(),
             "ple" => include_str!("../../shaders/ple.wgsl").to_owned(),
             "moe" => include_str!("../../shaders/moe.wgsl").to_owned(),
+            "pf_core" => include_str!("../../shaders/pf_core.wgsl").to_owned(),
+            "pf_attn" => include_str!("../../shaders/pf_attn.wgsl").to_owned(),
+            "pf_ple" => include_str!("../../shaders/pf_ple.wgsl").to_owned(),
             other => return Err(EngineError::new(format!("未知内核文件 {other}"))),
         };
-        src.push_str(&body);
-        self.ctx.pipeline(&key, &src, entry)
+        let body = if name == "moe" && entry == "moe_gemv" {
+            match extra {
+                Some(code_str) => body_raw.replacen(
+                    "const MOE_DT: u32 = 12u;",
+                    &format!("const MOE_DT: u32 = {code_str}u;"),
+                    1,
+                ),
+                None => return Err(EngineError::new("moe_gemv 缺少量化格式参数")),
+            }
+        } else {
+            body_raw
+        };
+        let extra_src = if name == "moe" && entry == "moe_gemv" {
+            ""
+        } else {
+            extra.unwrap_or("")
+        };
+        let src = format!("{PRELUDE}\n{extra_src}\n{body}");
+        let pipe = self.ctx.pipeline(&key, &src, entry)?;
+        if let Ok(mut cache) = self.pipe_ids.lock() {
+            cache.insert(id, Arc::clone(&pipe));
+        }
+        Ok(pipe)
     }
 
-    /// 量化矩阵向量乘。
+    /// 量化矩阵向量乘（普通模式）。
     ///
     /// # Errors
     /// 维度转换或 GPU 执行失败时返回错误。
@@ -106,6 +136,54 @@ impl Ops {
         ne0: usize,
         ne1: usize,
     ) -> Result<(), EngineError> {
+        self.gemv_mode(
+            batch,
+            dtype,
+            weight,
+            w_byte_off,
+            row_stride_bytes,
+            x,
+            x_off,
+            y,
+            y_off,
+            ne0,
+            ne1,
+            x,
+            0,
+            0,
+            0,
+            1.0,
+            0,
+        )
+    }
+
+    /// 带输入门控与输出尾端融合的矩阵向量乘。
+    ///
+    /// `in_mode`: 0 普通，1 `x*sigmoid(aux)`，2 `silu(x)*aux`；`epi_mode` 为 1 时乘 `epi_s` 并对前 `epi_n` 个输出做激活。
+    ///
+    /// # Errors
+    /// 维度转换或 GPU 执行失败时返回错误。
+    #[allow(clippy::too_many_arguments, reason = "融合 GEMV 参数")]
+    pub fn gemv_mode(
+        &self,
+        batch: &mut GpuBatch,
+        dtype: TensorType,
+        weight: &wgpu::Buffer,
+        w_byte_off: usize,
+        row_stride_bytes: usize,
+        x: &wgpu::Buffer,
+        x_off: usize,
+        y: &wgpu::Buffer,
+        y_off: usize,
+        ne0: usize,
+        ne1: usize,
+        aux: &wgpu::Buffer,
+        aux_off: usize,
+        in_mode: u32,
+        epi_mode: u32,
+        epi_s: f32,
+        epi_n: usize,
+    ) -> Result<(), EngineError> {
         let code = match dtype {
             TensorType::F32 => 0u32,
             TensorType::F16 => 1,
@@ -121,39 +199,68 @@ impl Ops {
             u32_usize(ne0)?,
             u32_usize(ne1)?,
             u32_usize(row_stride_bytes)?,
-            0,
+            u32_usize(epi_n)?,
             u32_usize(w_byte_off)?,
             u32_usize(x_off)?,
             u32_usize(y_off)?,
+            u32_usize(aux_off)?,
+            bits(epi_s),
             0,
             0,
             0,
-            0,
-            0,
-            0,
-            0,
+            in_mode,
+            epi_mode,
             0,
             0,
         ];
         batch.add(
             &pipe,
-            &[(0, weight), (1, x), (2, y)],
+            &[(0, weight), (1, x), (2, y), (3, aux)],
             &params,
             (ceil_div(u32_usize(ne1)?, 16), 1, 1),
         )
     }
 
+    pub(super) fn custom_pipe(
+        &self,
+        cache_id: u64,
+        key: &str,
+        src: &str,
+        entry: &str,
+    ) -> Result<Arc<wgpu::ComputePipeline>, EngineError> {
+        if let Ok(cache) = self.pipe_ids.lock()
+            && let Some(p) = cache.get(&cache_id)
+        {
+            return Ok(Arc::clone(p));
+        }
+        let pipe = self.ctx.pipeline(key, src, entry)?;
+        if let Ok(mut cache) = self.pipe_ids.lock() {
+            cache.insert(cache_id, Arc::clone(&pipe));
+        }
+        Ok(pipe)
+    }
+
     fn gemv_specialized(&self, code: u32) -> Result<Arc<wgpu::ComputePipeline>, EngineError> {
+        let id = 0x1000 + u64::from(code);
+        if let Ok(cache) = self.pipe_ids.lock()
+            && let Some(p) = cache.get(&id)
+        {
+            return Ok(Arc::clone(p));
+        }
         let body = include_str!("../../shaders/gemv.wgsl")
             .replacen(
                 "const DTYPE: u32 = 0u;",
-                &format!("const DTYPE: u32 = {code}u;"),
+                &format!("const DTYPE: u32 = {code}u;\n{DEQ_WGSL}"),
                 1,
             )
             .replacen("const LANES: u32 = 32u;", "const LANES: u32 = 16u;", 1);
         let key = format!("gemv_dtype_{code}_l16");
         let src = format!("{PRELUDE}\n{body}");
-        self.ctx.pipeline(&key, &src, "main")
+        let pipe = self.ctx.pipeline(&key, &src, "main")?;
+        if let Ok(mut cache) = self.pipe_ids.lock() {
+            cache.insert(id, Arc::clone(&pipe));
+        }
+        Ok(pipe)
     }
 
     /// 分组归一化或向量二范数归一化。
@@ -244,4 +351,21 @@ impl Ops {
         let wgs = ceil_div(u32_usize(total)?, 64);
         batch.add(&pipe, &[(1, x)], &params, (wgs, 1, 1))
     }
+}
+
+fn hash_key(a: &str, b: &str, c: Option<&str>) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for part in [
+        a.as_bytes(),
+        b.as_bytes(),
+        c.map_or(&[][..], |s| s.as_bytes()),
+    ] {
+        for &byte in part {
+            h ^= u64::from(byte);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
 }

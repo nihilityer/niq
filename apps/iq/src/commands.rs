@@ -19,10 +19,10 @@ pub struct ModelArgs {
     #[arg(short = 'm', long)]
     pub model: PathBuf,
     /// 最大上下文长度
-    #[arg(long, default_value_t = 8192)]
+    #[arg(long, default_value_t = 65536)]
     pub ctx: usize,
     /// 显存专家缓存预算（GB）
-    #[arg(long, default_value_t = 4.0)]
+    #[arg(long, default_value_t = 6.0)]
     pub vram_expert_gb: f64,
     /// `MoE` 策略：hybrid 或 cpu
     #[arg(long, default_value = "hybrid")]
@@ -400,6 +400,14 @@ pub fn bench(args: &BenchArgs) -> Result<(), AppError> {
         "prefill_tps": prefill_tps,
         "decode_tps": decode_tps,
         "expert_hit_rate": engine.hit_rate(),
+        "last_step_breakdown_ms": {
+            "total": engine.last_step_breakdown()[0],
+            "gpu_batch_wait": engine.last_step_breakdown()[1],
+            "expert_plan_stage": engine.last_step_breakdown()[2],
+            "cpu_expert_calc": engine.last_step_breakdown()[3]
+        },
+        "prefill_gpu_wait_ms": engine.prefill_breakdown_ms()[0],
+        "prefill_cpu_expert_ms": engine.prefill_breakdown_ms()[1],
     });
     let mut out = io::stdout().lock();
     writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;

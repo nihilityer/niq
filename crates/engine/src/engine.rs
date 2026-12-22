@@ -297,6 +297,23 @@ impl Engine {
         self.model.last_hit_rate
     }
 
+    /// 获取最近单步的分项耗时（毫秒）。
+    #[must_use]
+    pub const fn last_step_breakdown(&self) -> [f64; 4] {
+        [
+            self.model.last_stats.step_ms,
+            self.model.last_stats.gpu_wait_ms,
+            self.model.last_stats.plan_ms,
+            self.model.last_stats.cpu_expert_ms,
+        ]
+    }
+
+    /// 预填充分项耗时（GPU 等待、CPU 专家计算毫秒）。
+    #[must_use]
+    pub const fn prefill_breakdown_ms(&self) -> [f64; 2] {
+        self.model.prefill_breakdown_ms()
+    }
+
     /// 最近一次单步耗时。
     #[must_use]
     pub const fn last_step_ms(&self) -> f64 {

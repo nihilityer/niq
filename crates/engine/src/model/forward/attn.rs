@@ -102,25 +102,24 @@ impl ForwardModel {
             self.cfg.rms_eps,
             false,
         )?;
-        self.ops.sigmoid_mul(
+        self.ops.gemv_mode(
             batch,
+            w.out.dtype,
+            &w.out.buf,
+            0,
+            w.out.row_stride,
             &self.sc.normed_core,
-            0,
-            &self.sc.qkvz,
-            kv_key_dim * 2 + val_dim,
-            &self.sc.gated_core,
-            0,
-            val_dim,
-        )?;
-        w.out.gemv(
-            &self.ops,
-            batch,
-            &self.sc.gated_core,
             0,
             &self.sc.block_out,
             0,
-            0,
+            val_dim,
             w.out.rows,
+            &self.sc.qkvz,
+            kv_key_dim * 2 + val_dim,
+            1,
+            0,
+            1.0,
+            0,
         )?;
         Ok(())
     }
@@ -409,25 +408,24 @@ impl ForwardModel {
             count,
             dense,
         )?;
-        self.ops.sigmoid_mul(
+        self.ops.gemv_mode(
             batch,
+            w.out.dtype,
+            &w.out.buf,
+            0,
+            w.out.row_stride,
             &self.sc.attn_out,
-            0,
-            &self.sc.gate_buf,
-            0,
-            &self.sc.attn_gated,
-            0,
-            self.cfg.n_head * hd,
-        )?;
-        w.out.gemv(
-            &self.ops,
-            batch,
-            &self.sc.attn_gated,
             0,
             &self.sc.block_out,
             0,
-            0,
+            self.cfg.n_head * hd,
             w.out.rows,
+            &self.sc.gate_buf,
+            0,
+            1,
+            0,
+            1.0,
+            0,
         )?;
         Ok(())
     }

@@ -1,4 +1,4 @@
-//! 显存热点专家槽位缓存（LRU）。
+//! 显存热点专家槽位缓存（按层固定分区的 LRU）。
 
 use crate::error::EngineError;
 use crate::gpu::context::GpuContext;
@@ -6,7 +6,8 @@ use crate::model::weights::ExpertHost;
 use nihility_iq_gguf::format::ModelGguf;
 use std::collections::HashMap;
 
-const SHARD_MAX_BYTES: u64 = 1_500_000_000;
+const SHARD_MAX_BYTES: u64 = 2_000_000_000;
+const MAX_PROMOTE_PER_LAYER: usize = 4;
 
 /// 命中槽位的专家项。
 #[derive(Debug, Clone, Copy)]
@@ -20,27 +21,10 @@ pub struct HotHit {
 /// 专家槽位分配结果。
 #[derive(Debug)]
 pub struct CachePlan {
-    /// 显存命中列表
+    /// 在显存上执行的专家（含原有命中与本次新提升的槽位）
     pub hits: Vec<HotHit>,
-    /// CPU 冷专家（专家编号与权重）
+    /// 交给 CPU 并行计算的低优先级冷专家（专家编号与权重）
     pub cold: Vec<(usize, f32)>,
-    /// 待拷贝的中转槽任务
-    pub uploads: Vec<UploadSpan>,
-}
-
-/// 中转缓冲到槽位的拷贝任务。
-#[derive(Debug, Clone, Copy)]
-pub struct UploadSpan {
-    /// 目标槽号
-    pub slot: usize,
-    /// 中转字节偏移
-    pub stage_off: u64,
-    /// 门字节长
-    pub gate_len: u64,
-    /// 上字节长
-    pub up_len: u64,
-    /// 下字节长
-    pub down_len: u64,
 }
 
 /// 专家显存槽池。
@@ -53,12 +37,12 @@ pub struct ExpertCache {
     gate_off: u64,
     up_off: u64,
     down_off: u64,
+    slots_per_layer: usize,
+    n_layers: usize,
     tags: Vec<Option<(usize, usize)>>,
     lru: Vec<u64>,
     map: HashMap<(usize, usize), usize>,
     clock: u64,
-    stage_buf: wgpu::Buffer,
-    stage_data: Vec<u8>,
     total_requests: u64,
     total_hits: u64,
 }
@@ -68,19 +52,25 @@ fn align256(v: usize) -> u64 {
     n.div_ceil(256) * 256
 }
 
+fn exp_off(e: usize, mat: &crate::model::weights::HostMat) -> Result<u64, EngineError> {
+    let en = u64::try_from(e).map_err(|_| EngineError::new("专家编号溢出"))?;
+    let eb = u64::try_from(mat.expert_bytes).map_err(|_| EngineError::new("专家字节溢出"))?;
+    Ok(en * eb)
+}
+
 impl ExpertCache {
-    /// 分配槽池缓冲（总字节预算按槽大小折算）。
+    /// 分配槽池缓冲（总字节预算按槽大小折算，并在各层之间均分槽位）。
     ///
     /// # Errors
-    /// 预算太小放不下一个槽或缓冲分配失败时返回错误。
+    /// 预算太小放不下每层基础槽数或缓冲分配失败时返回错误。
     pub fn new(
         ctx: &GpuContext,
         gguf: &ModelGguf,
         cfg_n_layer: usize,
         budget_gb: f64,
     ) -> Result<Self, EngineError> {
-        if budget_gb <= 0.0 {
-            return Err(EngineError::new("显存专家预算必须大于 0"));
+        if budget_gb <= 0.0 || budget_gb > 12.0 {
+            return Err(EngineError::new("显存专家预算需在 0 到 12 GB 之间"));
         }
         let mut max_g = 0usize;
         let mut max_u = 0usize;
@@ -96,17 +86,15 @@ impl ExpertCache {
             let d = gguf
                 .tensor(&format!("{p}.ffn_down_exps.weight"))
                 .ok_or_else(|| EngineError::new("缺专家下张量"))?;
-            let g_ne0 = g.ne0();
-            let d_ne0 = d.ne0();
-            let g_rows = g.dims.get(1).copied().unwrap_or(1);
-            let d_rows = d.dims.get(1).copied().unwrap_or(1);
-            let gb = usize::try_from(g.dtype.row_bytes(g_ne0)? * g_rows)
-                .map_err(|_| EngineError::new("字节溢出"))?;
+            let gb =
+                usize::try_from(g.dtype.row_bytes(g.ne0())? * g.dims.get(1).copied().unwrap_or(1))
+                    .map_err(|_| EngineError::new("字节溢出"))?;
             let ub =
                 usize::try_from(u.dtype.row_bytes(u.ne0())? * u.dims.get(1).copied().unwrap_or(1))
                     .map_err(|_| EngineError::new("字节溢出"))?;
-            let db = usize::try_from(d.dtype.row_bytes(d_ne0)? * d_rows)
-                .map_err(|_| EngineError::new("字节溢出"))?;
+            let db =
+                usize::try_from(d.dtype.row_bytes(d.ne0())? * d.dims.get(1).copied().unwrap_or(1))
+                    .map_err(|_| EngineError::new("字节溢出"))?;
             max_g = max_g.max(gb);
             max_u = max_u.max(ub);
             max_d = max_d.max(db);
@@ -128,13 +116,18 @@ impl ExpertCache {
         let total_slots = usize::try_from(raw_slots)
             .map_err(|_| EngineError::new("槽数转换失败"))?
             .max(1);
-        let n_shards = total_slots.div_ceil(slots_per_shard).max(1);
+        let slots_per_layer = total_slots / cfg_n_layer.max(1);
+        if slots_per_layer < 16 {
+            return Err(EngineError::new("专家缓存预算过小，每层不足 16 个槽位"));
+        }
+        let used_slots = slots_per_layer * cfg_n_layer;
+        let n_shards = used_slots.div_ceil(slots_per_shard).max(1);
         let mut pool_bufs = Vec::with_capacity(n_shards);
         for i in 0..n_shards {
             let slots_here = if i + 1 < n_shards {
                 slots_per_shard
             } else {
-                total_slots - i * slots_per_shard
+                used_slots - i * slots_per_shard
             };
             let size =
                 slot_bytes * u64::try_from(slots_here).map_err(|_| EngineError::new("槽数溢出"))?;
@@ -149,47 +142,32 @@ impl ExpertCache {
         Ok(Self {
             pool_bufs,
             slots_per_shard,
-            total_slots,
+            total_slots: used_slots,
             slot_bytes,
             gate_off,
             up_off,
             down_off,
-            tags: vec![None; total_slots],
-            lru: vec![0; total_slots],
+            slots_per_layer,
+            n_layers: cfg_n_layer,
+            tags: vec![None; used_slots],
+            lru: vec![0; used_slots],
             map: HashMap::new(),
             clock: 1,
-            stage_buf: ctx.buffer(
-                "expert-stage",
-                32 * 1024 * 1024,
-                wgpu::BufferUsages::COPY_DST
-                    | wgpu::BufferUsages::COPY_SRC
-                    | wgpu::BufferUsages::STORAGE,
-            ),
-            stage_data: Vec::with_capacity(16 * 1024 * 1024),
             total_requests: 0,
             total_hits: 0,
         })
     }
 
-    /// 命中次数占比（累计）。
-    #[must_use]
-    pub fn hit_rate(&self) -> f64 {
-        if self.total_requests == 0 {
-            return 0.0;
-        }
-        self.total_hits as f64 / self.total_requests.max(1) as f64
-    }
-
-    /// 中转缓冲引用。
-    #[must_use]
-    pub const fn stage_buffer(&self) -> &wgpu::Buffer {
-        &self.stage_buf
-    }
-
-    /// 总槽位数。
+    /// 总可用槽位数。
     #[must_use]
     pub const fn slot_count(&self) -> usize {
         self.total_slots
+    }
+
+    /// 当前累计专家命中率。
+    #[must_use]
+    pub fn hit_rate(&self) -> f64 {
+        self.total_hits as f64 / self.total_requests.max(1) as f64
     }
 
     fn locate(&self, slot: usize) -> (&wgpu::Buffer, u64) {
@@ -199,7 +177,7 @@ impl ExpertCache {
         (&self.pool_bufs[shard], base)
     }
 
-    /// 为当前层选中专家做命中查询、冷槽淘汰与权重上传。
+    /// 为当前层选中专家做层内命中查询、层内 LRU 淘汰与限量直写上传。
     ///
     /// # Errors
     /// 切片读取或偏移越界时返回错误。
@@ -211,13 +189,20 @@ impl ExpertCache {
         ctx: &GpuContext,
         ex: &ExpertHost,
     ) -> Result<CachePlan, EngineError> {
+        if layer >= self.n_layers {
+            return Err(EngineError::new("专家缓存层号越界"));
+        }
         self.clock = self.clock.wrapping_add(1);
-        let mut hits = Vec::new();
-        let mut cold = Vec::new();
-        let mut reserved: Vec<usize> = Vec::new();
+        let range_start = layer * self.slots_per_layer;
+        let range_end = range_start + self.slots_per_layer;
+        let mut hits = Vec::with_capacity(selected.len());
+        let mut misses = Vec::new();
+        let mut reserved = Vec::with_capacity(selected.len());
 
         for &(e, w) in selected {
             if let Some(&slot) = self.map.get(&(layer, e))
+                && slot >= range_start
+                && slot < range_end
                 && self.tags.get(slot).copied().flatten() == Some((layer, e))
             {
                 if let Some(slot_lru) = self.lru.get_mut(slot) {
@@ -225,98 +210,90 @@ impl ExpertCache {
                 }
                 reserved.push(slot);
                 hits.push(HotHit { slot, weight: w });
+            } else {
+                misses.push((e, w));
+            }
+        }
+
+        self.total_requests += u64::try_from(selected.len()).unwrap_or(0);
+        self.total_hits += u64::try_from(hits.len()).unwrap_or(0);
+
+        let mut cold = Vec::new();
+        for (idx, (e, w)) in misses.into_iter().enumerate() {
+            if idx >= MAX_PROMOTE_PER_LAYER {
+                cold.push((e, w));
                 continue;
             }
-            cold.push((e, w));
-        }
-
-        let hits_before = hits.len();
-        let mut new_assignments: Vec<(usize, usize, f32)> = Vec::new();
-        for (e, w) in cold.drain(..) {
-            let mut victim: Option<usize> = None;
-            for s in 0..self.tags.len() {
-                if reserved.contains(&s) {
-                    continue;
-                }
-                let better = match victim {
-                    None => true,
-                    Some(v) => self.lru[s] < self.lru[v],
-                };
-                if better {
-                    victim = Some(s);
-                }
+            if let Some(slot) = self.pick_victim(range_start, range_end, &reserved) {
+                reserved.push(slot);
+                self.upload_expert(slot, layer, e, gguf, ctx, ex)?;
+                hits.push(HotHit { slot, weight: w });
+            } else {
+                cold.push((e, w));
             }
-            let Some(slot) = victim else {
-                return Err(EngineError::new("显存专家槽全部在本层保留中，无可用淘汰槽"));
+        }
+        Ok(CachePlan { hits, cold })
+    }
+
+    fn pick_victim(&self, start: usize, end: usize, reserved: &[usize]) -> Option<usize> {
+        let mut victim: Option<usize> = None;
+        for s in start..end {
+            if reserved.contains(&s) {
+                continue;
+            }
+            let better = match victim {
+                None => true,
+                Some(v) => self.lru[s] < self.lru[v],
             };
-            reserved.push(slot);
-            new_assignments.push((slot, e, w));
-        }
-
-        self.stage_data.clear();
-        let mut uploads = Vec::with_capacity(new_assignments.len());
-        for (slot, e, _) in &new_assignments {
-            let slot_usize = *slot;
-            let exp = *e;
-            if let Some(old_tag) = self.tags[slot_usize] {
-                self.map.remove(&old_tag);
+            if better {
+                victim = Some(s);
             }
-            self.tags[slot_usize] = Some((layer, exp));
-            self.map.insert((layer, exp), slot_usize);
-            if let Some(l) = self.lru.get_mut(slot_usize) {
-                *l = self.clock;
-            }
+        }
+        victim
+    }
 
-            let g_off = exp_off(exp, &ex.gate)?;
-            let u_off = exp_off(exp, &ex.up)?;
-            let d_off = exp_off(exp, &ex.down)?;
-            let g_bytes = gguf.tensor_data_at(
-                ex.gate.info.file_idx,
-                ex.gate.info.abs_offset + g_off,
-                ex.gate.expert_bytes,
-            )?;
-            let u_bytes = gguf.tensor_data_at(
-                ex.up.info.file_idx,
-                ex.up.info.abs_offset + u_off,
-                ex.up.expert_bytes,
-            )?;
-            let d_bytes = gguf.tensor_data_at(
-                ex.down.info.file_idx,
-                ex.down.info.abs_offset + d_off,
-                ex.down.expert_bytes,
-            )?;
-            let stage_off = u64::try_from(self.stage_data.len())
-                .map_err(|_| EngineError::new("中转偏移溢出"))?;
-            self.stage_data.extend_from_slice(g_bytes);
-            self.stage_data.extend_from_slice(u_bytes);
-            self.stage_data.extend_from_slice(d_bytes);
-            uploads.push(UploadSpan {
-                slot: slot_usize,
-                stage_off,
-                gate_len: u64::try_from(g_bytes.len()).map_err(|_| EngineError::new("长度溢出"))?,
-                up_len: u64::try_from(u_bytes.len()).map_err(|_| EngineError::new("长度溢出"))?,
-                down_len: u64::try_from(d_bytes.len()).map_err(|_| EngineError::new("长度溢出"))?,
-            });
+    fn upload_expert(
+        &mut self,
+        slot: usize,
+        layer: usize,
+        exp: usize,
+        gguf: &ModelGguf,
+        ctx: &GpuContext,
+        ex: &ExpertHost,
+    ) -> Result<(), EngineError> {
+        if let Some(old_tag) = self.tags.get(slot).copied().flatten() {
+            self.map.remove(&old_tag);
         }
-        if self.stage_data.len() > 32 * 1024 * 1024 {
-            return Err(EngineError::new("单层专家上传超出中转缓冲容量"));
+        if let Some(t) = self.tags.get_mut(slot) {
+            *t = Some((layer, exp));
         }
-        if !self.stage_data.is_empty() {
-            ctx.write_bytes(&self.stage_buf, 0, &self.stage_data);
+        self.map.insert((layer, exp), slot);
+        if let Some(l) = self.lru.get_mut(slot) {
+            *l = self.clock;
         }
-
-        for (slot, _, w) in new_assignments {
-            hits.push(HotHit { slot, weight: w });
-        }
-
-        // 重新按原始 selected 顺序排列命中项对应的权重在 sum_w 中与专家槽对应
-        self.total_requests += u64::try_from(selected.len()).unwrap_or(0);
-        self.total_hits += u64::try_from(hits_before).unwrap_or(0);
-        Ok(CachePlan {
-            hits,
-            cold,
-            uploads,
-        })
+        let (buf, base) = self.locate(slot);
+        let go = base + self.gate_off;
+        let uo = base + self.up_off;
+        let doff = base + self.down_off;
+        let g_bytes = gguf.tensor_data_at(
+            ex.gate.info.file_idx,
+            ex.gate.info.abs_offset + exp_off(exp, &ex.gate)?,
+            ex.gate.expert_bytes,
+        )?;
+        let u_bytes = gguf.tensor_data_at(
+            ex.up.info.file_idx,
+            ex.up.info.abs_offset + exp_off(exp, &ex.up)?,
+            ex.up.expert_bytes,
+        )?;
+        let d_bytes = gguf.tensor_data_at(
+            ex.down.info.file_idx,
+            ex.down.info.abs_offset + exp_off(exp, &ex.down)?,
+            ex.down.expert_bytes,
+        )?;
+        ctx.write_bytes(buf, go, g_bytes);
+        ctx.write_bytes(buf, uo, u_bytes);
+        ctx.write_bytes(buf, doff, d_bytes);
+        Ok(())
     }
 
     /// 取槽位对应的缓冲与 gate/up/down 字节偏移。
@@ -330,10 +307,27 @@ impl ExpertCache {
             base + self.down_off,
         )
     }
-}
 
-fn exp_off(e: usize, mat: &crate::model::weights::HostMat) -> Result<u64, EngineError> {
-    let en = u64::try_from(e).map_err(|_| EngineError::new("专家编号溢出"))?;
-    let eb = u64::try_from(mat.expert_bytes).map_err(|_| EngineError::new("专家字节溢出"))?;
-    Ok(en * eb)
+    /// 全部池分片缓冲。
+    #[must_use]
+    pub fn pool_buffers(&self) -> &[wgpu::Buffer] {
+        &self.pool_bufs
+    }
+
+    /// 槽位打包位置（分片号与片内字节偏移）。
+    #[must_use]
+    pub fn packed_loc(&self, slot: usize) -> (u32, u64) {
+        let shard = u32::try_from(slot / self.slots_per_shard).unwrap_or(0);
+        let local = slot % self.slots_per_shard;
+        let base = u64::try_from(local).unwrap_or(0) * self.slot_bytes;
+        (shard, base)
+    }
+
+    /// 供批量专家算子读取的打包槽号（高分片号，低 28 位为 16 字节对齐偏移）。
+    #[must_use]
+    pub fn packed_slot_token(&self, slot: usize) -> u32 {
+        let (shard, base) = self.packed_loc(slot);
+        let off = u32::try_from(base >> 4).unwrap_or(0);
+        (shard << 28) | off
+    }
 }

@@ -6,7 +6,8 @@
 
 - 支持 `qwen4exp` 混合架构：GDN 线性注意力、QSA 稀疏注意力、Hyper-Connections、PLE n-gram 嵌入与 256 选 8 MoE（含共享专家）。
 - 量化 GGUF 直接加载（本机实测 `Unsloth UD-Q4_K_XL` 双分片），非专家权重与 KV/GDN 状态常驻显存。
-- 显存热点专家槽位缓存（LRU）+ 中转缓冲批量 PCIe 预取 + GPU 专家算子；支持纯 CPU 专家回退策略。
+- 按层分区 LRU 显存热点专家槽缓存（直写槽位与合并批量专家 GEMV）+ 纯 CPU AVX2/FMA 冷专家计算，支持纯 CPU 策略。
+- 长上下文批量预填充（默认 `--ctx 65536`）：量化分块 GEMM、GDN 块内持久递推扫描、GPU 索引池基数选择与 GQA 在线 softmax 稀疏注意力、按专家聚合的 CPU AVX2/FMA MoE。
 - 字节级 BPE 分词、Qwen4 chat 模板与 thinking 开关/强度控制；多轮对话前缀状态快照复用。
 - 交互式 CLI、OpenAI 兼容 HTTP/SSE 服务、客户端断开自动取消与 JSON 指标接口。
 
@@ -47,4 +48,4 @@ cargo build --release --workspace
 
 ## 范围说明
 
-当前首版面向文本推理，尚未接入视觉编码器与 MTP/DFlash 投机解码；预填充按单 token 步进执行，后续可通过批量预填充矩阵核进一步提升长提示速度。
+当前版本面向文本推理，尚未接入视觉编码器与 MTP/DFlash 投机解码。预填充采用分块批量前向（块长 1024），单 token decode 沿用已验证的逐 token 路径；最大支持 64k 上下文。

@@ -736,7 +736,6 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "fancy-regex",
- "futures-util",
  "half",
  "memmap2",
  "nihility-iq-gguf",
@@ -755,7 +754,6 @@ dependencies = [
  "half",
  "memmap2",
  "thiserror",
- "tracing",
 ]
 
 [[package]]

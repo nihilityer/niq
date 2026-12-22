@@ -1,6 +1,7 @@
 //! PLE 哈希嵌入与门控卷积前向。
 
 use super::ForwardModel;
+use crate::config::ModelConfig;
 use crate::error::EngineError;
 use crate::gpu::batch::GpuBatch;
 
@@ -142,40 +143,44 @@ impl ForwardModel {
     }
 
     fn ple_rows(&self, token: u32) -> Result<Vec<u64>, EngineError> {
-        let n_gram = self.cfg.ple_ngram_size;
-        let per_gram = self.cfg.ple_heads_per_ngram;
-        let eos = u64::from(self.cfg.ple_eos_id);
-        let len = self.history.len();
-        let mut ctxw = vec![eos; n_gram];
-        ctxw[0] = u64::from(token);
-        let mut cut = false;
-        for (s, slot) in ctxw.iter_mut().enumerate().take(n_gram).skip(1) {
-            let prev = if cut || s > len {
-                None
-            } else {
-                self.history.get(len - s).copied().map(u64::from)
-            };
-            match prev {
-                Some(t) if t != eos => *slot = t,
-                _ => {
-                    cut = true;
-                    *slot = eos;
-                }
-            }
-        }
-        let mut out = Vec::with_capacity((n_gram - 1) * per_gram);
-        for n in 2..=n_gram {
-            let mut mixed = ctxw[0].wrapping_mul(self.cfg.ple_multipliers[0]);
-            for (j, item) in ctxw.iter().enumerate().take(n).skip(1) {
-                mixed ^= item.wrapping_mul(self.cfg.ple_multipliers[j]);
-            }
-            let base = (n - 2) * per_gram;
-            for g in 0..per_gram {
-                let hi = base + g;
-                let row = (mixed % self.cfg.ple_vocab_sizes[hi]) + self.cfg.ple_offsets[hi];
-                out.push(row);
-            }
-        }
-        Ok(out)
+        Ok(ple_rows_from_hist(&self.cfg, &self.history, token))
     }
+}
+
+pub(super) fn ple_rows_from_hist(cfg: &ModelConfig, hist: &[u32], token: u32) -> Vec<u64> {
+    let n_gram = cfg.ple_ngram_size;
+    let per_gram = cfg.ple_heads_per_ngram;
+    let eos = u64::from(cfg.ple_eos_id);
+    let len = hist.len();
+    let mut ctxw = vec![eos; n_gram];
+    ctxw[0] = u64::from(token);
+    let mut cut = false;
+    for (s, slot) in ctxw.iter_mut().enumerate().take(n_gram).skip(1) {
+        let prev = if cut || s > len {
+            None
+        } else {
+            hist.get(len - s).copied().map(u64::from)
+        };
+        match prev {
+            Some(t) if t != eos => *slot = t,
+            _ => {
+                cut = true;
+                *slot = eos;
+            }
+        }
+    }
+    let mut out = Vec::with_capacity((n_gram - 1) * per_gram);
+    for n in 2..=n_gram {
+        let mut mixed = ctxw[0].wrapping_mul(cfg.ple_multipliers[0]);
+        for (j, item) in ctxw.iter().enumerate().take(n).skip(1) {
+            mixed ^= item.wrapping_mul(cfg.ple_multipliers[j]);
+        }
+        let base = (n - 2) * per_gram;
+        for g in 0..per_gram {
+            let hi = base + g;
+            let row = (mixed % cfg.ple_vocab_sizes[hi]) + cfg.ple_offsets[hi];
+            out.push(row);
+        }
+    }
+    out
 }

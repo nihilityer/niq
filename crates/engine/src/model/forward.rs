@@ -4,6 +4,7 @@ mod attn;
 mod ffn;
 mod layer;
 mod ple;
+mod prefill;
 mod session;
 
 pub use session::SessionCheckpoint;
@@ -13,7 +14,7 @@ use crate::error::EngineError;
 use crate::gpu::batch::GpuBatch;
 use crate::gpu::context::GpuContext;
 use crate::gpu::ops::Ops;
-use crate::model::expert_cache::{ExpertCache, HotHit, UploadSpan};
+use crate::model::expert_cache::{ExpertCache, HotHit};
 use crate::model::weights::{
     GpuWeight, LayerWeights, PleWeights, load_layer, load_ple, upload_f32_vec,
 };
@@ -53,7 +54,6 @@ struct Scratch {
     k_n: wgpu::Buffer,
     v_buf: wgpu::Buffer,
     attn_out: wgpu::Buffer,
-    attn_gated: wgpu::Buffer,
     qkvz: wgpu::Buffer,
     ba: wgpu::Buffer,
     conv_out: wgpu::Buffer,
@@ -62,20 +62,18 @@ struct Scratch {
     bg: wgpu::Buffer,
     core_out: wgpu::Buffer,
     normed_core: wgpu::Buffer,
-    gated_core: wgpu::Buffer,
     router_io: wgpu::Buffer,
     s_gate: wgpu::Buffer,
     s_up: wgpu::Buffer,
-    s_act: wgpu::Buffer,
     moe_shared: wgpu::Buffer,
     moe_hot: wgpu::Buffer,
     moe_cold: wgpu::Buffer,
-    moe_tot: wgpu::Buffer,
     eg_buf: wgpu::Buffer,
     eu_buf: wgpu::Buffer,
     eact_buf: wgpu::Buffer,
     eout_buf: wgpu::Buffer,
     moe_weights: wgpu::Buffer,
+    moe_slots: wgpu::Buffer,
     s_logit: wgpu::Buffer,
     embd: wgpu::Buffer,
     ple_packed: wgpu::Buffer,
@@ -102,6 +100,12 @@ struct Scratch {
 pub struct StepStats {
     /// 位置
     pub pos: usize,
+    /// GPU 批次提交与等待总毫秒
+    pub gpu_wait_ms: f64,
+    /// 专家缓存计划与上传准备毫秒
+    pub plan_ms: f64,
+    /// CPU 专家计算毫秒
+    pub cpu_expert_ms: f64,
     /// 整步耗时毫秒
     pub step_ms: f64,
     /// 路由专家 CPU 耗时毫秒
@@ -137,10 +141,14 @@ pub struct ForwardModel {
     expert_cache: Option<ExpertCache>,
     pending_hot: Vec<HotHit>,
     pending_layer: usize,
-    pending_uploads: Vec<UploadSpan>,
     read_staging: wgpu::Buffer,
+    pf_ws: Option<prefill::PrefillWorkspace>,
+    pub(super) pf_gpu_ms: f64,
+    pub(super) pf_cpu_moe_ms: f64,
     /// 缓存命中率
     pub last_hit_rate: f64,
+    acc_gpu_ms: f64,
+    acc_plan_ms: f64,
 }
 
 fn mk_buf(ctx: &GpuContext, name: &str, floats: usize) -> wgpu::Buffer {
@@ -236,7 +244,6 @@ impl ForwardModel {
             k_n: mk_buf(&ctx, "k-n", 512),
             v_buf: mk_buf(&ctx, "v-buf", 512),
             attn_out: mk_buf(&ctx, "attn-out", 4096),
-            attn_gated: mk_buf(&ctx, "attn-gated", 4096),
             qkvz: mk_buf(&ctx, "qkvz", 12288),
             ba: mk_buf(&ctx, "ba", 64),
             conv_out: mk_buf(&ctx, "conv-out", 8192),
@@ -245,20 +252,18 @@ impl ForwardModel {
             bg: mk_buf(&ctx, "bg", 64),
             core_out: mk_buf(&ctx, "core-out", 4096),
             normed_core: mk_buf(&ctx, "normed-core", 4096),
-            gated_core: mk_buf(&ctx, "gated-core", 4096),
             router_io: mk_buf(&ctx, "router-io", 2304),
             s_gate: mk_buf(&ctx, "s-gate", 512),
             s_up: mk_buf(&ctx, "s-up", 512),
-            s_act: mk_buf(&ctx, "s-act", 512),
             moe_shared: mk_buf(&ctx, "moe-shared", 2048),
             moe_hot: mk_buf(&ctx, "moe-hot", 2048),
             moe_cold: mk_buf(&ctx, "moe-cold", 2048),
-            moe_tot: mk_buf(&ctx, "moe-tot", 2048),
             eg_buf: mk_buf(&ctx, "eg-buf", 4096),
             eu_buf: mk_buf(&ctx, "eu-buf", 4096),
             eact_buf: mk_buf(&ctx, "eact-buf", 4096),
             eout_buf: mk_buf(&ctx, "eout-buf", 16384),
             moe_weights: mk_buf(&ctx, "moe-w", 16),
+            moe_slots: mk_buf(&ctx, "moe-slots", 16),
             s_logit: mk_buf(&ctx, "s-logit", 4),
             embd: mk_buf(&ctx, "embd", 2048),
             ple_packed: mk_buf(&ctx, "ple-packed", 288),
@@ -311,9 +316,13 @@ impl ForwardModel {
             expert_cache: None,
             pending_hot: Vec::new(),
             pending_layer: 0,
-            pending_uploads: Vec::new(),
             read_staging,
+            pf_ws: None,
+            pf_gpu_ms: 0.0,
+            pf_cpu_moe_ms: 0.0,
             last_hit_rate: 0.0,
+            acc_gpu_ms: 0.0,
+            acc_plan_ms: 0.0,
         })
     }
 
@@ -368,14 +377,7 @@ impl ForwardModel {
     /// # Errors
     /// 上下文超长或前向失败时返回错误。
     pub fn prefill(&mut self, tokens: &[u32]) -> Result<Vec<f32>, EngineError> {
-        if self.history.len() + tokens.len() > self.max_ctx {
-            return Err(EngineError::new(format!("上下文超出上限 {}", self.max_ctx)));
-        }
-        let mut logits = Vec::new();
-        for &t in tokens {
-            logits = self.step(t)?;
-        }
-        Ok(logits)
+        self.prefill_batched(tokens)
     }
 
     /// 单 token 前进一步并返回全部词表 logits。
@@ -420,6 +422,8 @@ impl ForwardModel {
         }
 
         let mut expert_ms_total = 0.0;
+        self.acc_gpu_ms = 0.0;
+        self.acc_plan_ms = 0.0;
         for il in 0..self.cfg.n_layer {
             self.layer_step(il, pos_u32, token, &mut expert_ms_total)?;
         }
@@ -459,72 +463,17 @@ impl ForwardModel {
             pos,
             step_ms: t0.elapsed().as_secs_f64() * 1000.0,
             expert_ms: expert_ms_total,
-            cached_experts: 0,
+            gpu_wait_ms: self.acc_gpu_ms,
+            plan_ms: self.acc_plan_ms,
+            cpu_expert_ms: expert_ms_total,
+            cached_experts: self.pending_hot.len(),
         };
         Ok(logits)
     }
 
-    pub(super) fn hc_pre(
-        &self,
-        batch: &mut GpuBatch,
-        res_hc: &wgpu::Buffer,
-        norm: &wgpu::Buffer,
-        down: &GpuWeight,
-        up: &GpuWeight,
-        mixed_out: &wgpu::Buffer,
-    ) -> Result<(), EngineError> {
-        let hidden = self.cfg.hidden;
-        let hc = self.cfg.hc_count;
-        self.ops.rmsnorm(
-            batch,
-            res_hc,
-            0,
-            norm,
-            0,
-            hidden,
-            &self.sc.xn,
-            0,
-            hidden,
-            hc,
-            self.cfg.rms_eps,
-            false,
-        )?;
-        down.gemv(
-            &self.ops,
-            batch,
-            &self.sc.xn,
-            0,
-            &self.sc.lo_inj,
-            0,
-            0,
-            down.rows,
-        )?;
-        self.ops
-            .scale_f32(batch, &self.sc.lo_inj, 0, down.rows, 1.0 / hc as f32)?;
-        self.ops
-            .silu_f32(batch, &self.sc.lo_inj, 0, self.cfg.hc_low_rank)?;
-        up.gemv(
-            &self.ops,
-            batch,
-            &self.sc.lo_inj,
-            0,
-            &self.sc.gate,
-            0,
-            0,
-            up.rows,
-        )?;
-        let has_inject = down.rows > self.cfg.hc_low_rank;
-        self.ops.hc_mix(
-            batch,
-            &self.sc.xn,
-            &self.sc.gate,
-            &self.sc.lo_inj,
-            mixed_out,
-            &self.sc.inject,
-            hidden,
-            hc,
-            self.cfg.hc_low_rank,
-            has_inject,
-        )
+    /// 预填充分项耗时。
+    #[must_use]
+    pub const fn prefill_breakdown_ms(&self) -> [f64; 2] {
+        [self.pf_gpu_ms, self.pf_cpu_moe_ms]
     }
 }

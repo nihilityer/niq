@@ -52,7 +52,7 @@ nihility-iq/
 - 成员一律 `[lints] workspace = true`，不写本地副本。
 - 工作区 lint 全部为 deny；必要例外只在局部使用 `#[allow(..., reason = "...")]` 并写明原因。
 - 不得出现 `unwrap()`、`expect()`、`panic!()`、`todo!()`、`unimplemented!()`、`println!()`、`eprintln!()`、`dbg!()`、`mod.rs`、不安全代码（`unsafe_code = "deny"`）。
-- 需要 SIMD 时使用安全的 Rust 类型与自动向量化或封装在依赖库内的 SIMD；除只读 `mmap` 映射外不写 `unsafe` 块，映射封装处用局部 `#[allow(unsafe_code, reason = "...")]`。
+- 需要 SIMD 时使用安全的 Rust 类型与自动向量化或封装在依赖库内的 SIMD；除只读 `mmap` 映射与封装的 AVX2/FMA 内建函数模块（`crates/gguf/src/quant_avx2.rs`）外不写 `unsafe` 代码，封装处用文件级 `#[allow(unsafe_code, reason = "...")]` 并只在运行时确认支持指令集后调用。
 - 截断/符号转换的 `as` 被禁，使用 `u32::from`、`usize::from`、`try_from` 等受检转换。
 - 例外：
   - 进程入口 `main` 仅在启动期允许 `#[allow(clippy::print_stderr, reason = "启动期无日志通道")]`；

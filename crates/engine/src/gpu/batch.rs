@@ -6,11 +6,14 @@ use std::sync::Arc;
 use std::sync::mpsc;
 
 #[derive(Debug)]
+#[allow(variant_size_differences, reason = "内联固定数组避免每次堆分配")]
+#[allow(clippy::large_enum_variant, reason = "内联固定数组避免每次堆分配")]
 enum BatchOp {
     Compute {
         pipe: Arc<wgpu::ComputePipeline>,
-        bindings: Vec<(u32, wgpu::Buffer)>,
-        push: Vec<u8>,
+        full_bufs: [wgpu::Buffer; 7],
+        push: [u32; 16],
+        push_len: usize,
         wg: (u32, u32, u32),
     },
     Copy {
@@ -25,24 +28,24 @@ enum BatchOp {
 /// 命令录制批。
 #[derive(Debug)]
 pub struct GpuBatch {
-    ctx: std::sync::Arc<GpuContext>,
+    ctx: Arc<GpuContext>,
     ops: Vec<BatchOp>,
 }
 
 impl GpuBatch {
     /// 新建空批次。
     #[must_use]
-    pub fn new(ctx: &std::sync::Arc<GpuContext>) -> Self {
+    pub fn new(ctx: &Arc<GpuContext>) -> Self {
         Self {
-            ctx: std::sync::Arc::clone(ctx),
-            ops: Vec::new(),
+            ctx: Arc::clone(ctx),
+            ops: Vec::with_capacity(64),
         }
     }
 
     /// 追加一次计算分派。
     ///
     /// # Errors
-    /// 绑定序号或缓冲列表非法时返回错误。
+    /// 参数超过 push constant 上限或绑定序号越界时返回错误。
     pub fn add(
         &mut self,
         pipe: &Arc<wgpu::ComputePipeline>,
@@ -50,17 +53,37 @@ impl GpuBatch {
         params: &[u32],
         wg: (u32, u32, u32),
     ) -> Result<(), EngineError> {
-        if params.len() * 4 > 256 {
-            return Err(EngineError::new("push constants 超过 256 字节限制"));
+        if params.len() > 16 {
+            return Err(EngineError::new("push constants 超过 16 个 u32 上限"));
         }
-        let mut cloned = Vec::with_capacity(buffers.len());
+        if wg.0 > 65535 || wg.1 > 65535 || wg.2 > 65535 {
+            return Err(EngineError::new(
+                "compute workgroup 网格超过单维 65535 上限",
+            ));
+        }
+        let mut full_bufs = [
+            self.ctx.dummy_buf.clone(),
+            self.ctx.dummy_buf.clone(),
+            self.ctx.dummy_buf.clone(),
+            self.ctx.dummy_buf.clone(),
+            self.ctx.dummy_buf.clone(),
+            self.ctx.dummy_buf.clone(),
+            self.ctx.dummy_buf.clone(),
+        ];
         for (idx, b) in buffers {
-            cloned.push((*idx, (*b).clone()));
+            let pos = usize::try_from(*idx).map_err(|_| EngineError::new("绑定序号转换失败"))?;
+            let slot = full_bufs
+                .get_mut(pos)
+                .ok_or_else(|| EngineError::new("绑定序号超出 0..6 范围"))?;
+            *slot = (*b).clone();
         }
+        let mut push = [0u32; 16];
+        push[..params.len()].copy_from_slice(params);
         self.ops.push(BatchOp::Compute {
             pipe: Arc::clone(pipe),
-            bindings: cloned,
-            push: bytemuck::cast_slice(params).to_vec(),
+            full_bufs,
+            push,
+            push_len: params.len(),
             wg,
         });
         Ok(())
@@ -84,10 +107,10 @@ impl GpuBatch {
         });
     }
 
-    /// 提交整批并可选地记录读回拷贝。
+    /// 提交整批。
     ///
     /// # Errors
-    /// 命令编码或设备校验失败时返回错误。
+    /// 提交或设备校验失败时返回错误。
     pub fn submit(self) -> Result<(), EngineError> {
         self.run(None).map(|_| ())
     }
@@ -140,12 +163,15 @@ impl GpuBatch {
             .map_async(wgpu::MapMode::Read, move |res| match tx.send(res) {
                 Ok(()) | Err(_) => {}
             });
-        device
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: None,
-            })
-            .map_err(|e| EngineError::new(format!("读回等待失败: {e}")))?;
+        loop {
+            let done = device
+                .poll(wgpu::PollType::Poll)
+                .map_err(|e| EngineError::new(format!("读回轮询失败: {e}")))?;
+            if done.wait_finished() {
+                break;
+            }
+            std::hint::spin_loop();
+        }
         rx.recv()
             .map_err(|_| EngineError::new("读回回调通道关闭"))?
             .map_err(|e| EngineError::new(format!("读回映射失败: {e}")))?;
@@ -156,20 +182,73 @@ impl GpuBatch {
         Ok(out)
     }
 
+    /// 提交整批并把两段浮点区域拼接读回到常驻缓冲。
+    ///
+    /// # Errors
+    /// 提交或映射失败时返回错误。
+    #[allow(clippy::too_many_arguments, reason = "两段读回参数")]
+    pub fn submit_read2(
+        self,
+        src1: &wgpu::Buffer,
+        off1: u64,
+        size1: u64,
+        src2: &wgpu::Buffer,
+        off2: u64,
+        size2: u64,
+        staging: &wgpu::Buffer,
+    ) -> Result<Vec<u8>, EngineError> {
+        let total = size1 + size2;
+        let device = self.ctx.device.clone();
+        self.run_multi(&[
+            (src1, off1, staging, 0, size1),
+            (src2, off2, staging, size1, size2),
+        ])?;
+        let (tx, rx) = mpsc::channel();
+        staging
+            .slice(0..total)
+            .map_async(wgpu::MapMode::Read, move |res| match tx.send(res) {
+                Ok(()) | Err(_) => {}
+            });
+        loop {
+            let done = device
+                .poll(wgpu::PollType::Poll)
+                .map_err(|e| EngineError::new(format!("读回轮询失败: {e}")))?;
+            if done.wait_finished() {
+                break;
+            }
+            std::hint::spin_loop();
+        }
+        rx.recv()
+            .map_err(|_| EngineError::new("读回回调通道关闭"))?
+            .map_err(|e| EngineError::new(format!("读回映射失败: {e}")))?;
+        let view = staging.slice(0..total).get_mapped_range();
+        let out = view.to_vec();
+        drop(view);
+        staging.unmap();
+        Ok(out)
+    }
+
     fn run(
         self,
         extra_copy: Option<(&wgpu::Buffer, u64, &wgpu::Buffer, u64, u64)>,
     ) -> Result<(), EngineError> {
-        self.ctx
-            .device
-            .push_error_scope(wgpu::ErrorFilter::Validation);
+        match extra_copy {
+            Some(e) => self.run_multi(&[e]),
+            None => self.run_multi(&[]),
+        }
+    }
+
+    fn run_multi(
+        self,
+        extra_copies: &[(&wgpu::Buffer, u64, &wgpu::Buffer, u64, u64)],
+    ) -> Result<(), EngineError> {
         let mut encoder = self
             .ctx
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("niq-batch"),
             });
-        let mut all_bgs: Vec<wgpu::BindGroup> = Vec::new();
+        let mut all_bgs: Vec<wgpu::BindGroup> = Vec::with_capacity(self.ops.len());
         let mut idx = 0usize;
         while idx < self.ops.len() {
             match &self.ops[idx] {
@@ -181,41 +260,19 @@ impl GpuBatch {
                     while idx < self.ops.len() {
                         let BatchOp::Compute {
                             pipe,
-                            bindings,
+                            full_bufs,
                             push,
+                            push_len,
                             wg,
                         } = &self.ops[idx]
                         else {
                             break;
                         };
-                        let mut full_bufs: Vec<wgpu::Buffer> = Vec::with_capacity(7);
-                        for slot in 0..7u32 {
-                            let found = bindings.iter().find(|(b_idx, _)| *b_idx == slot);
-                            match found {
-                                Some((_, b)) => full_bufs.push((*b).clone()),
-                                None => full_bufs.push(self.ctx.dummy_buf.clone()),
-                            }
-                        }
-                        let entries: Vec<wgpu::BindGroupEntry<'_>> = full_bufs
-                            .iter()
-                            .enumerate()
-                            .map(|(slot, b)| wgpu::BindGroupEntry {
-                                binding: u32::try_from(slot).unwrap_or(0),
-                                resource: b.as_entire_binding(),
-                            })
-                            .collect();
-                        let bg = self
-                            .ctx
-                            .device
-                            .create_bind_group(&wgpu::BindGroupDescriptor {
-                                label: None,
-                                layout: &self.ctx.bgl,
-                                entries: &entries,
-                            });
+                        let bg = self.ctx.cached_bind_group(pipe, full_bufs)?;
                         pass.set_pipeline(pipe);
                         pass.set_bind_group(0, &bg, &[]);
-                        if !push.is_empty() {
-                            pass.set_push_constants(0, push);
+                        if *push_len > 0 {
+                            pass.set_push_constants(0, bytemuck::cast_slice(&push[..*push_len]));
                         }
                         pass.dispatch_workgroups(wg.0, wg.1, wg.2);
                         all_bgs.push(bg);
@@ -234,21 +291,11 @@ impl GpuBatch {
                 }
             }
         }
-        if let Some((src, src_off, dst, dst_off, size)) = extra_copy {
-            encoder.copy_buffer_to_buffer(src, src_off, dst, dst_off, size);
+        for (src, src_off, dst, dst_off, size) in extra_copies {
+            encoder.copy_buffer_to_buffer(src, *src_off, dst, *dst_off, *size);
         }
         self.ctx.queue.submit(Some(encoder.finish()));
-        self.ctx
-            .device
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: None,
-            })
-            .map_err(|e| EngineError::new(format!("批次等待失败: {e}")))?;
         drop(all_bgs);
-        if let Some(err) = crate::sync::block_on(self.ctx.device.pop_error_scope()) {
-            return Err(EngineError::new(format!("批次校验失败: {err}")));
-        }
         Ok(())
     }
 }

@@ -214,11 +214,11 @@ impl ExpertHost {
                 let nff = self.gate.rows;
                 let mut g = vec![0.0f32; nff];
                 let mut u = vec![0.0f32; nff];
+                let mut act = vec![0.0f32; nff];
                 quant::matmul_vec(self.gate.info.dtype, gbytes, self.gate.ne0, nff, x, &mut g)
                     .map_err(EngineError::from)?;
                 quant::matmul_vec(self.up.info.dtype, ubytes, self.up.ne0, nff, x, &mut u)
                     .map_err(EngineError::from)?;
-                let mut act = vec![0.0f32; nff];
                 for i in 0..nff {
                     let gv = g[i];
                     act[i] = (gv / (1.0 + (-gv).exp())) * u[i] * w;

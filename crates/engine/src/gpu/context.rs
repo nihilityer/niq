@@ -23,6 +23,8 @@ pub struct GpuContext {
     /// 限制
     pub limits: wgpu::Limits,
     pipeline_cache: std::sync::Mutex<HashMap<String, Arc<wgpu::ComputePipeline>>>,
+    bg_cache:
+        std::sync::Mutex<HashMap<(wgpu::ComputePipeline, [wgpu::Buffer; 7]), wgpu::BindGroup>>,
     /// 共享绑定布局
     pub bgl: Arc<wgpu::BindGroupLayout>,
     /// 共享管线布局
@@ -131,6 +133,7 @@ impl GpuContext {
             adapter_info,
             limits: required_limits,
             pipeline_cache: std::sync::Mutex::new(HashMap::new()),
+            bg_cache: std::sync::Mutex::new(HashMap::new()),
             bgl: Arc::new(bgl),
             pl: Arc::new(pl),
             dummy_buf,
@@ -439,5 +442,53 @@ impl GpuContext {
             })
             .map_err(|e| EngineError::new(format!("清零失败: {e}")))?;
         Ok(())
+    }
+}
+
+impl GpuContext {
+    /// 查询或创建共享布局绑定组（带句柄缓存）。
+    ///
+    /// # Errors
+    /// 缓冲数量非法或锁中毒时返回错误。
+    pub fn cached_bind_group(
+        &self,
+        pipe: &wgpu::ComputePipeline,
+        full_bufs: &[wgpu::Buffer; 7],
+    ) -> Result<wgpu::BindGroup, EngineError> {
+        let key = (pipe.clone(), full_bufs.clone());
+        if let Ok(guard) = self.bg_cache.lock()
+            && let Some(bg) = guard.get(&key)
+        {
+            return Ok(bg.clone());
+        }
+
+        let mut entries = Vec::with_capacity(7);
+        for (slot, b) in full_bufs.iter().enumerate() {
+            let binding = u32::try_from(slot).map_err(|_| EngineError::new("绑定序号溢出"))?;
+            entries.push(wgpu::BindGroupEntry {
+                binding,
+                resource: b.as_entire_binding(),
+            });
+        }
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("niq-cached-bg"),
+            layout: &self.bgl,
+            entries: &entries,
+        });
+        if let Ok(mut guard) = self.bg_cache.lock() {
+            if guard.len() > 16384 {
+                guard.clear();
+            }
+            guard.insert(key, bg.clone());
+        }
+        Ok(bg)
+    }
+
+    /// 写入 u32 数组。
+    pub fn write_u32s(&self, buffer: &wgpu::Buffer, data: &[u32]) {
+        if !data.is_empty() {
+            self.queue
+                .write_buffer(buffer, 0, bytemuck::cast_slice(data));
+        }
     }
 }
