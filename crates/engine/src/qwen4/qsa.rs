@@ -189,6 +189,7 @@ impl Qwen4Model {
         start_pos: usize,
         count: usize,
         m_pad: usize,
+        pos3_addr: usize,
     ) -> Result<(), EngineError> {
         let qw = self.weights.layers[layer]
             .qsa
@@ -243,6 +244,7 @@ impl Qwen4Model {
                 KArg::F32(theta),
                 KArg::F32(eps),
                 KArg::I32(to_i32(QSA_QKV_ROWS)?),
+                KArg::Ptr(pos3_addr),
             ],
         )?;
         list.barrier()?;
@@ -262,6 +264,7 @@ impl Qwen4Model {
                 KArg::I32(to_i32(IDX_N_PAD)?),
                 KArg::F32(theta),
                 KArg::I32(0),
+                KArg::Ptr(pos3_addr),
             ],
         )?;
         list.barrier()?;

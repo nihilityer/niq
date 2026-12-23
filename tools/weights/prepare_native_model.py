@@ -10,6 +10,8 @@
     slab 内布局：gate_up 6-bit packed 3字节/4权重、gate_up BF16 scales、down 6-bit packed、down BF16 scales
   - PLE 每分片打包为标准 U8 张量 `<ple_prefix>ngram_embedding.shard_{i}.int8`（shape [rows, 130]），
     每行 128 个 int8 权重 + 2 字节小端 BF16 scale（行级对称量化）。
+  - 视觉塔 `model.visual.*` 保留官方 BF16 原张量，单独写入标准分片 `model-visual.safetensors`
+    并登记到同一 `model.safetensors.index.json`，同时附带 `preprocessor_config.json`。
 
 运行期只用标准 safetensors 头 + 标准索引文件定位字节，不依赖本脚本的任何中间文件。
 """
@@ -308,6 +310,89 @@ def run_only_experts(args, out: pathlib.Path, tmp: pathlib.Path, opener):
     print(f"INT6_EXPERTS_DONE: {out}（专家分片 20 个已原子替换并更新索引）", flush=True)
 
 
+def run_vision(args, out: pathlib.Path, tmp: pathlib.Path, opener):
+    tmap_file = tmp / "tensors_map.json"
+    if tmap_file.exists():
+        tensors = {k: tuple(v) for k, v in json.loads(tmap_file.read_text()).items()}
+    else:
+        tensors = fetch_index_and_headers(args.source, opener)
+        tmap_file.write_text(json.dumps(tensors))
+    vis_names = sorted(n for n in tensors if n.startswith("model.visual."))
+    if not vis_names:
+        raise RuntimeError("官方索引中未找到 model.visual.* 视觉张量")
+
+    hdr = {}
+    off_map = {}
+    off = 0
+    for name in vis_names:
+        shard, abs_off, size, dtype, shape = tensors[name]
+        if dtype != "BF16":
+            raise RuntimeError(f"视觉张量 {name} 非 BF16: {dtype}")
+        hdr[name] = {"dtype": dtype, "shape": shape, "data_offsets": [off, off + size]}
+        off_map[name] = (shard, abs_off, size, off)
+        off += size
+    hj = align8(json.dumps(hdr, separators=(",", ":")).encode("utf-8"))
+    data_base = 8 + len(hj)
+    total_sz = data_base + off
+
+    vis_file = "model-visual.safetensors"
+    part = out / (vis_file + ".part")
+    fd = os.open(str(part), os.O_RDWR | os.O_CREAT, 0o644)
+    os.ftruncate(fd, total_sz)
+    os.pwrite(fd, struct.pack("<Q", len(hj)) + hj, 0)
+
+    done = 0
+    lock = threading.Lock()
+
+    def fetch_one(item):
+        name, (shard, abs_off, size, rel_off) = item
+        url = shard_url(args.source, BF16_REPO, shard)
+        raw = http_get(opener, url, (abs_off, abs_off + size - 1), timeout=240)
+        if len(raw) != size:
+            raise RuntimeError(f"视觉张量短读 {name}: {len(raw)} != {size}")
+        with lock:
+            os.pwrite(fd, raw, data_base + rel_off)
+            nonlocal done
+            done += 1
+            if done % 30 == 0 or done == len(vis_names):
+                print(f"视觉张量进度 {done}/{len(vis_names)}", flush=True)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(args.workers, 16)) as ex:
+        futs = [ex.submit(fetch_one, it) for it in off_map.items()]
+        for f in futs:
+            f.result()
+
+    os.fsync(fd)
+    os.close(fd)
+    os.replace(part, out / vis_file)
+
+    for fn in ("preprocessor_config.json", "processor_config.json"):
+        dst = out / fn
+        if args.source == "modelscope":
+            u = f"https://www.modelscope.cn/models/{BF16_REPO}/resolve/master/{fn}"
+        else:
+            u = f"https://huggingface.co/{BF16_REPO}/resolve/main/{fn}"
+        download_to_file(opener, u, dst)
+
+    local_idx_path = out / "model.safetensors.index.json"
+    local_idx = json.loads(local_idx_path.read_text())
+    wm = {k: v for k, v in local_idx["weight_map"].items() if not k.startswith("model.visual.")}
+    for name in vis_names:
+        wm[name] = vis_file
+    total_payload = 0
+    for fn in sorted(set(wm.values())):
+        with open(out / fn, "rb") as f:
+            hlen = struct.unpack("<Q", f.read(8))[0]
+            hdr2 = json.loads(f.read(hlen).decode())
+            for k, v in hdr2.items():
+                if k != "__metadata__":
+                    total_payload += v["data_offsets"][1] - v["data_offsets"][0]
+    idx_tmp = out / "model.safetensors.index.json.tmp"
+    idx_tmp.write_text(json.dumps({"metadata": {"total_size": total_payload}, "weight_map": wm}, separators=(",", ":")))
+    os.replace(idx_tmp, local_idx_path)
+    print(f"VISION_DONE: {vis_file}（{len(vis_names)} 个 BF16 视觉张量已写入并更新索引）", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("models/qwen4-35b-a3b"))
@@ -315,6 +400,7 @@ def main():
     ap.add_argument("--proxy", default=None, help="代理地址（默认直连 ModelScope）")
     ap.add_argument("--workers", type=int, default=24)
     ap.add_argument("--only-experts", action="store_true", help="复用目录中已有非专家/PLE 分片，仅重生成 INT6 专家分片与索引")
+    ap.add_argument("--only-vision", action="store_true", help="在已有模型目录上补充官方 BF16 视觉塔分片与索引")
     args = ap.parse_args()
 
     proxy = args.proxy or os.environ.get("https_proxy") if args.source == "huggingface" else args.proxy
@@ -325,6 +411,11 @@ def main():
     tmp.mkdir(parents=True, exist_ok=True)
     if args.only_experts:
         run_only_experts(args, out, tmp, opener)
+        return
+    if args.only_vision:
+        run_vision(args, out, tmp, opener)
+        if tmp.exists() and not (tmp / "progress.json").exists():
+            shutil.rmtree(tmp)
         return
 
     # 1. 标准配置文件与 tokenizer 文件
@@ -624,6 +715,7 @@ def main():
     idx_tmp = out / "model.safetensors.index.json.tmp"
     idx_tmp.write_text(json.dumps(index_doc, separators=(",", ":")))
     os.replace(idx_tmp, out / "model.safetensors.index.json")
+    run_vision(args, out, tmp, opener)
     shutil.rmtree(tmp)
     print(f"NATIVE_MODEL_DONE: {out}（{num_shards} 个 safetensors 分片）", flush=True)
 

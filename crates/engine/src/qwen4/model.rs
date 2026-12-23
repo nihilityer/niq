@@ -86,6 +86,12 @@ impl Qwen4Model {
         let ps = PScratch::new(&ctx, chunk_cap)?;
         let ds = DScratch::new(&ctx)?;
 
+        let vision_enc = match cfg.vision {
+            Some(vc) => Some(super::vision_enc::VisionEncoder::load(&ctx, &st, &vc)?),
+            None => None,
+        };
+        let mrope_dev = ctx.alloc_device(kv_stride * 3 * 4)?;
+        let mrope_host = ctx.alloc_host(chunk_cap * 3 * 4)?;
         let used_base = ctx.allocated_device_bytes();
         let budget_total: usize = 14_600_000_000;
         if used_base >= budget_total {
@@ -141,6 +147,11 @@ impl Qwen4Model {
             last_stats: super::StepStats::default(),
             prefill_wait_ms: 0.0,
             prefill_plan_ms: 0.0,
+            vision_enc,
+            rope_delta: 0,
+            mrope_present: false,
+            mrope_dev,
+            mrope_host,
         };
         model.block_topk = (usize::try_from(model.cfg.indexer_top_k).unwrap_or(2048)) / BLOCK_SIZE;
         model.dgraph = Some(super::dgraph::DecodeGraph::build(&model)?);
@@ -151,6 +162,38 @@ impl Qwen4Model {
     ///
     /// # Errors
     /// GPU 状态清零失败时返回错误。
+    pub const fn has_vision(&self) -> bool {
+        self.vision_enc.is_some()
+    }
+
+    pub(crate) fn encode_input_image(
+        &mut self,
+        model_dir: &std::path::Path,
+        input: &crate::vision::ImageInput,
+        feat_out: &mut Vec<u16>,
+    ) -> Result<(Vec<[i32; 3]>, usize), EngineError> {
+        let vc = self
+            .cfg
+            .vision
+            .ok_or_else(|| EngineError::new("模型配置不含视觉塔参数"))?;
+        let pp = super::vision_pre::PreprocessParams::from_dir(model_dir)?;
+        let prep = super::vision_pre::prepare_image(input, &vc, &pp)?;
+        let enc = self
+            .vision_enc
+            .as_mut()
+            .ok_or_else(|| EngineError::new("模型未加载视觉编码器"))?;
+        let n_tok = enc.encode(&self.kt, &prep, feat_out)?;
+        if n_tok != prep.rel_pos.len() {
+            return Err(EngineError::new("视觉合并 token 数与位置数不一致"));
+        }
+        let max_rel = prep.max_rel_plus1;
+        Ok((prep.rel_pos, max_rel))
+    }
+
+    pub(crate) const fn mrope_present(&self) -> bool {
+        self.mrope_present
+    }
+
     pub fn reset(&mut self) -> Result<(), EngineError> {
         self.reset_internal()
     }

@@ -25,6 +25,62 @@ pub struct ModelConfig {
     pub indexer_top_k: u32,
     /// PLE 层号（0 起始）
     pub ple_layer: Option<usize>,
+    /// 视觉塔配置（无视觉时为空）
+    pub vision: Option<VisionConfig>,
+    /// 图像占位 token 编号
+    pub image_token_id: u32,
+}
+
+/// 视觉塔超参数。
+#[derive(Debug, Clone, Copy)]
+pub struct VisionConfig {
+    /// 视觉隐藏维度
+    pub hidden_size: usize,
+    /// 视觉层数
+    pub depth: usize,
+    /// 注意力头数
+    pub num_heads: usize,
+    /// 中间层维度
+    pub intermediate_size: usize,
+    /// 补丁边长
+    pub patch_size: usize,
+    /// 时间补丁长度
+    pub temporal_patch_size: usize,
+    /// 空间合并比例
+    pub spatial_merge_size: usize,
+    /// 输出文本维度
+    pub out_hidden_size: usize,
+    /// 位置嵌入总数
+    pub num_position_embeddings: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct HfVisionConfig {
+    hidden_size: usize,
+    depth: usize,
+    num_heads: usize,
+    intermediate_size: usize,
+    patch_size: usize,
+    temporal_patch_size: usize,
+    spatial_merge_size: usize,
+    out_hidden_size: usize,
+    num_position_embeddings: usize,
+}
+
+impl From<HfVisionConfig> for VisionConfig {
+    fn from(v: HfVisionConfig) -> Self {
+        Self {
+            hidden_size: v.hidden_size,
+            depth: v.depth,
+            num_heads: v.num_heads,
+            intermediate_size: v.intermediate_size,
+            patch_size: v.patch_size,
+            temporal_patch_size: v.temporal_patch_size,
+            spatial_merge_size: v.spatial_merge_size,
+            out_hidden_size: v.out_hidden_size,
+            num_position_embeddings: v.num_position_embeddings,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,6 +113,10 @@ struct HfConfigEnvelope {
     model_type: Option<String>,
     #[serde(default)]
     text_config: Option<HfTextConfig>,
+    #[serde(default)]
+    vision_config: Option<HfVisionConfig>,
+    #[serde(default)]
+    image_token_id: Option<u32>,
 }
 
 fn parse_f32(v: f64) -> Result<f32, EngineError> {
@@ -107,6 +167,8 @@ impl ModelConfig {
             n_expert_used: tc.num_experts_per_tok,
             indexer_top_k: tc.indexer_budget.unwrap_or(2048),
             ple_layer,
+            vision: env.vision_config.map(VisionConfig::from),
+            image_token_id: env.image_token_id.unwrap_or(248056),
         })
     }
 }

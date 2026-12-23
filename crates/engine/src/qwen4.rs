@@ -20,6 +20,10 @@ mod ple_fwd;
 mod qsa;
 mod scratch;
 mod types;
+mod vision_enc;
+mod vision_pre;
+
+use vision_enc::VisionEncoder;
 mod weights;
 
 pub use experts::ExpertStore;
@@ -76,6 +80,13 @@ impl std::fmt::Debug for SessionCheckpoint {
 }
 
 /// Qwen4 L0 前向模型。
+pub struct MmPrefillData<'a> {
+    pub features: &'a [u16],
+    pub feat_row_at: &'a [i32],
+    pub pos3: &'a [[i32; 3]],
+    pub rope_delta: i32,
+}
+
 pub struct Qwen4Model {
     ctx: ZeContext,
     queue: Rc<ZeQueue>,
@@ -109,6 +120,11 @@ pub struct Qwen4Model {
     last_stats: StepStats,
     prefill_wait_ms: f64,
     prefill_plan_ms: f64,
+    vision_enc: Option<VisionEncoder>,
+    rope_delta: i32,
+    mrope_present: bool,
+    mrope_dev: DevBuf,
+    mrope_host: HostBuf,
 }
 
 impl std::fmt::Debug for Qwen4Model {
@@ -163,7 +179,7 @@ impl Qwen4Model {
             step: p32,
             seq_len: p32 + 1,
             abort_flag: 0,
-            reserved0: 0,
+            reserved0: self.rope_delta,
             alpha: 1.0,
             beta: 0.0,
             eps: 1e-5,
@@ -189,6 +205,8 @@ impl Qwen4Model {
     fn reset_internal(&mut self) -> Result<(), EngineError> {
         self.clear_recurrent_states()?;
         self.history.clear();
+        self.rope_delta = 0;
+        self.mrope_present = false;
         self.last_hit_rate = 0.0;
         self.last_stats = StepStats::default();
         Ok(())

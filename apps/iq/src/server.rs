@@ -184,6 +184,7 @@ fn stop_vec(s: Option<&StopField>) -> Vec<String> {
 fn submit(
     state: &AppState,
     prompt_ids: Vec<u32>,
+    mm: Option<worker::MmJobData>,
     sample: SampleParams,
     max_new: usize,
     stop: Vec<String>,
@@ -195,14 +196,14 @@ fn submit(
             "server_error",
         ));
     }
-    if prompt_ids.is_empty() {
+    if mm.is_none() && prompt_ids.is_empty() {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
             "提示不能为空",
             "invalid_request_error",
         ));
     }
-    if prompt_ids.len() >= state.max_ctx {
+    if mm.is_none() && prompt_ids.len() >= state.max_ctx {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
             "提示长度超过模型上下文上限",
@@ -213,6 +214,7 @@ fn submit(
     let cancel = Arc::new(AtomicBool::new(false));
     let job = GenerateJob {
         prompt_ids,
+        mm,
         sample,
         max_new: max_new.max(1),
         stop,
@@ -270,14 +272,50 @@ async fn chat_completions(
         reasoning_effort: kw.reasoning_effort,
         tools: req.tools.clone(),
     };
-    let prompt_ids = match encode_chat(&state.tokenizer, &req.messages, &opts) {
-        Ok(ids) => ids,
-        Err(e) => return err_resp(StatusCode::BAD_REQUEST, e.message, "invalid_request_error"),
+    let mut image_sources: Vec<String> = Vec::new();
+    for m in &req.messages {
+        if let Some(nihility_iq_engine::chat::Content::Parts(parts)) = &m.content {
+            for part in parts {
+                if let Some(src) = part.image_source() {
+                    image_sources.push(src);
+                } else if part.part_type == "image" || part.part_type == "image_url" {
+                    return err_resp(
+                        StatusCode::BAD_REQUEST,
+                        "图像片段缺少 image_url/url/image 来源",
+                        "invalid_request_error",
+                    );
+                }
+            }
+        }
+    }
+    let (prompt_ids, mm_data) = if image_sources.is_empty() {
+        match encode_chat(&state.tokenizer, &req.messages, &opts) {
+            Ok(ids) => (ids, None),
+            Err(e) => return err_resp(StatusCode::BAD_REQUEST, e.message, "invalid_request_error"),
+        }
+    } else {
+        let mut images = Vec::with_capacity(image_sources.len());
+        for src in &image_sources {
+            match nihility_iq_engine::vision::ImageInput::from_source(src) {
+                Ok(im) => images.push(im),
+                Err(e) => {
+                    return err_resp(StatusCode::BAD_REQUEST, e.message, "invalid_request_error");
+                }
+            }
+        }
+        (
+            Vec::new(),
+            Some(worker::MmJobData {
+                messages: req.messages.clone(),
+                opts,
+                images,
+            }),
+        )
     };
     let sample = build_sample(&state, req.temperature, req.top_p, req.top_k);
     let max_new = req.max_completion_tokens.or(req.max_tokens).unwrap_or(512);
     let stop = stop_vec(req.stop.as_ref());
-    let (rx, cancel) = match submit(&state, prompt_ids, sample, max_new, stop) {
+    let (rx, cancel) = match submit(&state, prompt_ids, mm_data, sample, max_new, stop) {
         Ok(pair) => pair,
         Err(r) => return r,
     };
@@ -336,7 +374,7 @@ async fn completions(
     let sample = build_sample(&state, req.temperature, req.top_p, req.top_k);
     let max_new = req.max_tokens.unwrap_or(128);
     let stop = stop_vec(req.stop.as_ref());
-    let (rx, cancel) = match submit(&state, prompt_ids, sample, max_new, stop) {
+    let (rx, cancel) = match submit(&state, prompt_ids, None, sample, max_new, stop) {
         Ok(pair) => pair,
         Err(r) => return r,
     };

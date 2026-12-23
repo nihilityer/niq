@@ -2,16 +2,25 @@
 
 use super::stream::DeltaMsg;
 use super::{AppState, ServeOptions, epoch_secs};
+use nihility_iq_engine::chat::{Message, TemplateOptions};
 use nihility_iq_engine::engine::{Engine, EngineConfig, GenSummary};
 use nihility_iq_engine::sampler::SampleParams;
 use nihility_iq_engine::tokenizer::Tokenizer;
+use nihility_iq_engine::vision::{ImageInput, MultimodalRequest};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::UnboundedSender;
 
+pub struct MmJobData {
+    pub messages: Vec<Message>,
+    pub opts: TemplateOptions,
+    pub images: Vec<ImageInput>,
+}
+
 pub struct GenerateJob {
     pub prompt_ids: Vec<u32>,
+    pub mm: Option<MmJobData>,
     pub sample: SampleParams,
     pub max_new: usize,
     pub stop: Vec<String>,
@@ -101,22 +110,36 @@ fn run_engine_worker(
     while let Ok(job) = rx.recv() {
         let out = job.out.clone();
         let cancel = Arc::clone(&job.cancel);
-        let res = engine.generate(
-            &job.prompt_ids,
-            Some(job.sample),
-            job.max_new,
-            &job.stop,
-            move |text, reasoning| {
-                if cancel.load(Ordering::Relaxed) {
-                    return false;
-                }
-                out.send(DeltaMsg::Text {
-                    text: text.to_owned(),
-                    reasoning,
-                })
-                .is_ok()
-            },
-        );
+        let mut cb = move |text: &str, reasoning: bool| -> bool {
+            if cancel.load(Ordering::Relaxed) {
+                return false;
+            }
+            out.send(DeltaMsg::Text {
+                text: text.to_owned(),
+                reasoning,
+            })
+            .is_ok()
+        };
+        let res = match &job.mm {
+            Some(mm) => engine.generate_multimodal(
+                MultimodalRequest {
+                    messages: &mm.messages,
+                    opts: &mm.opts,
+                    images: &mm.images,
+                },
+                Some(job.sample),
+                job.max_new,
+                &job.stop,
+                &mut cb,
+            ),
+            None => engine.generate(
+                &job.prompt_ids,
+                Some(job.sample),
+                job.max_new,
+                &job.stop,
+                &mut cb,
+            ),
+        };
         match res {
             Ok(summary) => {
                 update_metrics(metrics, &engine, &summary);

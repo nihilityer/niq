@@ -21,8 +21,9 @@ models/qwen4-35b-a3b/
 ├── tokenizer_config.json              # 标准 HF tokenizer_config（提供 eos/pad token）
 ├── vocab.json / merges.txt             # 标准 BPE 原始文件（附带保留）
 ├── chat_template.jinja                # 标准 HF chat 模板（附带保留）
-├── model.safetensors.index.json       # 标准 safetensors 索引（weight_map -> 分片文件名）
-└── model-00001-of-00033.safetensors   # 标准 safetensors 分片（共 33 个）
+├── preprocessor_config.json           # 官方图像预处理配置（尺寸范围/patch/mean/std）
+├── model.safetensors.index.json       # 标准 safetensors 索引（weight_map -> 分片文件名，共 34 个分片）
+└── model-00001-of-00033.safetensors   # 文本 safetensors 分片（另含独立视觉分片 model-visual.safetensors）
 ```
 
 分片内张量全部为合法标准 `safetensors` 条目（任何标准 safetensors 读取器均可打开）：
@@ -33,26 +34,28 @@ models/qwen4-35b-a3b/
   - `gate_up` 分组 BF16 scale（每 64 个权重一个 scale，`1024 × 32`）：`65,536` 字节；
   - `down` 6-bit 打包权重（`2048 × 512`）：`786,432` 字节；
   - `down` BF16 scale（`2048 × 8`）：`32,768` 字节。
+- **视觉塔（`model-visual.safetensors`）**：333 个官方 `model.visual.*` 原始 `BF16` 张量（27 层 ViT、patch embed、位置嵌入表与 merger），文件名独立、同样登记在标准索引中。
 - **PLE n-gram 嵌入（行级 INT8）**：`<ple前缀>ngram_embedding.shard_{i}.int8` 为 `U8` 张量，形状 `[rows, 130]`，每行 128 个 `int8` 权重 + 2 字节小端 `BF16` scale。
 
 ## 精度与驻留策略
 
-- **非专家主干、`lm_head`、PLE 投影/norm/conv**：官方原始 `BF16` 常驻显存；KV cache 为 `BF16`，GDN 循环状态为 `F32`。
+- **非专家主干、`lm_head`、PLE 投影/norm/conv、视觉塔**：官方原始 `BF16` 常驻显存；KV cache 为 `BF16`，GDN 循环状态为 `F32`。
 - **专家精度对比（group-64 高斯权重实测相对 RMS 误差）**：BNB NF4 约 **9.2%**，本引擎 INT6 group-64 约 **2.43%**（误差约为 NF4 的四分之一），行级 INT8 PLE 约 **0.45% 最大相对误差**。
 - **专家全量 USM 常驻**：全部 40 层 INT6 slab（共约 **25.17 GB**）在加载时一次性并行读入锁定的 USM 固定主机内存，之后 prefill 与 decode 的专家 DMA 均直接从 USM 发出，运行期不再从 SSD 读取专家。相比全量 INT8（33.23 GB，超过 32 GB 物理内存导致 SSD 反复换读），25.17 GB 可稳定驻留内存并与 OS 共存。
-- **显存预算与多驻留**：安全总显存预算 14.6 GB（默认 `--ctx 40960` 40k 上下文以压缩 KV 预分配、扩大专家槽空间），每层预留常驻 INT6 热点专家槽（68 槽/层），prefill 未命中专家按波次 DMA 到显存 arena 反量化后用 XMX BF16 分组 GEMM 计算；decode 使用预录命令列表与事件流水线，未命中槽由独立 copy queue 从 USM 直接 DMA 补槽。不支持多请求并发（单会话串行）。
+- **显存预算与多驻留**：安全总显存预算 14.6 GB（默认 `--ctx 40960` 40k 上下文以压缩 KV 预分配、扩大专家槽空间），每层预留常驻 INT6 热点专家槽（含视觉塔权重常驻显存时为 59 槽/层），prefill 未命中专家按波次 DMA 到显存 arena 反量化后用 XMX BF16 分组 GEMM 计算；decode 使用预录命令列表与事件流水线，未命中槽由独立 copy queue 从 USM 直接 DMA 补槽。不支持多请求并发（单会话串行）。
 
 ## 实测性能与正确性（Arc A770 16GB + 32GB 内存）
 
 | 场景（默认 `--ctx 40960`） | Prefill 吞吐 | Decode 吞吐 | 备注 |
 |---|---|---|---|
-| `niq bench --pp 8192 --tg 64` | 2,628 tok/s（3.12 s） | 27.7 tok/s | 重复基准提示 |
-| `niq bench --pp 32768 --tg 64` | 2,629 tok/s（12.46 s） | 27.7 tok/s | 32k 单块内多 chunk |
-| `niq bench --pp 39316 --tg 64` | 2,581 tok/s（15.24 s） | 27.7 tok/s | 39,316 目标场景输入长度 |
+| `niq bench --pp 8192 --tg 64` | 2,668 tok/s（3.07 s） | 27.3 tok/s | 59 专家槽/层 |
+| `niq bench --pp 32768 --tg 64` | 2,658 tok/s（12.33 s） | 27.4 tok/s | 59 专家槽/层 |
+| `niq bench --pp 39316 --tg 64` | 2,583 tok/s（15.22 s） | 26.8 tok/s | 39,316 目标场景输入长度 |
 
 - **真实非重复文本 prefill**：经 `serve` `/metrics` 实测 32k / 39.3k 非周期混合文本全量 prefill 约 **2,275–2,300 tok/s**。
 - **长上下文确定性与正确性**：命令列表屏障统一使用 `zeCommandListAppendMemoryRangesBarrier` 保证跨内核与 DMA 的全局内存可见性；稀疏 QSA 的 prefill top-k 采用确定性前缀和压缩替代原子抢占，使 32k prefill 多次运行 logits **逐位一致（`max_diff = 0`）**，同位置 prefill 与 decode logits 余弦相似度约 **0.9996**。经 HTTP 实测 32,039 与 39,339 token 提示下“首次全量 prefill → 换提示 → 再次全量 prefill”输出**字节级完全一致**，且开头“大海捞针”口令检索全部命中。
-- **内核覆盖**：内嵌 51 个 DG2 原生内核（含 HC 低行数变体 `hc_down_r1..4`/`hc_up_r1..4`，覆盖 1–4 token 微提示与非 128 整数倍尾块），打包时全部经 Level Zero 加载校验，`max_spill = 0`。
+- **内核覆盖**：内嵌 56 个 DG2 原生内核（含 HC 低行数变体 `hc_down_r1..4`/`hc_up_r1..4` 与 5 个视觉编码内核），打包时全部经 Level Zero 加载校验，`max_spill = 0`。
+- **图像输入验证**：使用 27 层 ViT + merger 原生 L0 前向与 interleaved mRoPE（prefill 逐 token `(t,h,w)` 三维位置、decode 经 `GraphControl.reserved0` 偏移），已实测单图/多图识别与中文截图 OCR（逐字及标点全对）、默认思考模式理解问答、OpenAI `image_url` base64 非流式与 SSE 流式以及图像/纯文本会话交替。
 
 ## 构建
 
@@ -95,6 +98,9 @@ python3 tools/weights/prepare_native_model.py --out models/qwen4-35b-a3b --sourc
 
 # 已生成目录上仅重生成专家 INT6 分片（复用非专家与 PLE 分片，支持任务级断点续传）
 python3 tools/weights/prepare_native_model.py --out models/qwen4-35b-a3b --only-experts --workers 24
+
+# 在已有模型目录上补充官方 BF16 视觉塔分片 model-visual.safetensors（并下载 preprocessor_config.json）
+python3 tools/weights/prepare_native_model.py --out models/qwen4-35b-a3b --only-vision --workers 16
 ```
 
 模型目录通过 `-m / --model <目录>` 指定（默认值 `models/qwen4-35b-a3b`），引擎检查目录中的 `config.json`、`tokenizer.json` 与 `model.safetensors.index.json`，**不再接受 GGUF 文件**。
@@ -110,6 +116,9 @@ python3 tools/weights/prepare_native_model.py --out models/qwen4-35b-a3b --only-
 # 单次对话（贪心、关闭思考）
 ./target/release/niq chat --no-think --greedy -p "你好，请介绍一下你自己" -n 128
 
+# 图像对话（--image/-i 可重复传多张；支持思考模式与 --no-think）
+./target/release/niq chat --image /path/to/photo.png --greedy -p "图中写了什么？简单描述图片" -n 256
+
 # 交互式对话（看到 用户> 后输入问题回车；/exit 退出、/reset 清空、/stats 看位置）
 ./target/release/niq chat --no-think
 
@@ -123,9 +132,11 @@ python3 tools/weights/prepare_native_model.py --out models/qwen4-35b-a3b --only-
 
 服务接口：`GET /health`、`GET /v1/models`、`POST /v1/chat/completions`（支持 `stream`、`enable_thinking`/`reasoning_effort`）、`POST /v1/completions`、`GET /metrics`。通过 `--api-key` 或环境变量 `NIQ_API_KEY` 开启 Bearer 认证。
 
+`/v1/chat/completions` 的 `messages[].content` 支持 OpenAI 多模态数组：文本 `{"type":"text","text":"..."}` 与图像 `{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}`（也兼容扁平 `{"type":"image","url":"..."}`）。图片来源支持 base64 `data:` URL、本地文件路径或 `file://` 路径；远程 `http(s)://` 图片 URL 暂不支持，请先下载到本地或转成 base64 `data:` URL。图像解码支持 PNG/JPEG。
+
 ## 范围说明
 
-当前版本面向 Qwen4-35B-A3B 文本推理，单会话串行，尚未接入视觉编码器与 MTP/DFlash 投机解码。开发约定见 `AGENTS.md`（单 `.rs` 文件 ≤500 行、禁 `unwrap`/`panic`/`mod.rs`、OS `cfg` 与 `unsafe` 白名单、`models/` 目录不入库等）。
+当前版本支持 Qwen4-35B-A3B 文本与图像（多图）推理，单会话串行，尚未接入视频编码输入与 MTP/DFlash 投机解码。开发约定见 `AGENTS.md`（单 `.rs` 文件 ≤500 行、禁 `unwrap`/`panic`/`mod.rs`、OS `cfg` 与 `unsafe` 白名单、`models/` 目录不入库等）。
 
 ## 参考与许可证
 

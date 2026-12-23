@@ -2,11 +2,12 @@
 
 use crate::error::AppError;
 use clap::Args;
-use nihility_iq_engine::chat::{Content, Message, TemplateOptions};
+use nihility_iq_engine::chat::{Content, ImageUrlField, Message, TemplateOptions, TextPart};
 use nihility_iq_engine::config::ModelConfig;
 use nihility_iq_engine::engine::{Engine, EngineConfig};
 use nihility_iq_engine::sampler::SampleParams;
 use nihility_iq_engine::tokenizer::Tokenizer;
+use nihility_iq_engine::vision::{ImageInput, MultimodalRequest};
 use nihility_iq_ze::ZeContext;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -170,6 +171,8 @@ pub struct ChatArgs {
     pub no_think: bool,
     /// 推理强度
     pub reasoning_effort: Option<String>,
+    /// 输入图像文件路径列表
+    pub images: Vec<PathBuf>,
 }
 
 fn make_engine_cfg(args: &ModelArgs, sample: SampleParams) -> Result<EngineConfig, AppError> {
@@ -199,10 +202,51 @@ pub fn chat(args: ChatArgs) -> Result<(), AppError> {
     };
     let use_ansi = io::stdout().is_terminal();
     let mut messages: Vec<Message> = Vec::new();
+    let mut image_inputs: Vec<ImageInput> = args
+        .images
+        .iter()
+        .map(|p| ImageInput::from_path(p))
+        .collect::<Result<_, _>>()?;
 
     if let Some(prompt) = args.prompt {
-        messages.push(user_msg(&prompt));
-        run_turn(&mut engine, &mut messages, &opts, args.max_new, use_ansi)?;
+        let content = if image_inputs.is_empty() {
+            Content::Text(prompt)
+        } else {
+            let mut parts: Vec<TextPart> = Vec::new();
+            for im in &args.images {
+                parts.push(TextPart {
+                    part_type: "image_url".to_owned(),
+                    text: None,
+                    image_url: Some(ImageUrlField::Url(im.display().to_string())),
+                    image: None,
+                    url: None,
+                });
+            }
+            parts.push(TextPart {
+                part_type: "text".to_owned(),
+                text: Some(prompt),
+                image_url: None,
+                image: None,
+                url: None,
+            });
+            Content::Parts(parts)
+        };
+        messages.push(Message {
+            role: "user".to_owned(),
+            content: Some(content),
+            reasoning_content: None,
+            reasoning: None,
+            tool_calls: None,
+            tool_call_id: None,
+        });
+        run_turn(
+            &mut engine,
+            &mut messages,
+            &opts,
+            args.max_new,
+            use_ansi,
+            &image_inputs,
+        )?;
         return Ok(());
     }
 
@@ -239,8 +283,45 @@ pub fn chat(args: ChatArgs) -> Result<(), AppError> {
                 writeln!(so, "累计位置: {} tokens", engine.position())?;
             }
             _ => {
-                messages.push(user_msg(input));
-                run_turn(&mut engine, &mut messages, &opts, args.max_new, use_ansi)?;
+                let content = if image_inputs.is_empty() {
+                    Content::Text(input.to_owned())
+                } else {
+                    let mut parts: Vec<TextPart> = image_inputs
+                        .iter()
+                        .map(|_| TextPart {
+                            part_type: "image_url".to_owned(),
+                            text: None,
+                            image_url: Some(ImageUrlField::Url("interactive".to_owned())),
+                            image: None,
+                            url: None,
+                        })
+                        .collect();
+                    parts.push(TextPart {
+                        part_type: "text".to_owned(),
+                        text: Some(input.to_owned()),
+                        image_url: None,
+                        image: None,
+                        url: None,
+                    });
+                    Content::Parts(parts)
+                };
+                messages.push(Message {
+                    role: "user".to_owned(),
+                    content: Some(content),
+                    reasoning_content: None,
+                    reasoning: None,
+                    tool_calls: None,
+                    tool_call_id: None,
+                });
+                run_turn(
+                    &mut engine,
+                    &mut messages,
+                    &opts,
+                    args.max_new,
+                    use_ansi,
+                    &image_inputs,
+                )?;
+                image_inputs.clear();
             }
         }
     }
@@ -264,8 +345,8 @@ fn run_turn(
     opts: &TemplateOptions,
     max_new: usize,
     use_ansi: bool,
+    images: &[ImageInput],
 ) -> Result<(), AppError> {
-    let prompt_ids = engine.encode_messages(messages, opts)?;
     let mut full_content = String::new();
     let mut full_reason = String::new();
     let mut ansi_state = false;
@@ -274,7 +355,7 @@ fn run_turn(
         let mut out = io::stdout().lock();
         write!(out, "\n助手> ")?;
         out.flush()?;
-        engine.generate(&prompt_ids, None, max_new, &[], |text, reasoning| {
+        let mut cb = |text: &str, reasoning: bool| -> bool {
             if use_ansi {
                 let want_dim = reasoning;
                 if want_dim != ansi_state {
@@ -291,7 +372,23 @@ fn run_turn(
                 full_content.push_str(text);
             }
             out.write_all(text.as_bytes()).is_ok() && out.flush().is_ok()
-        })?
+        };
+        if images.is_empty() {
+            let prompt_ids = engine.encode_messages(messages, opts)?;
+            engine.generate(&prompt_ids, None, max_new, &[], &mut cb)?
+        } else {
+            engine.generate_multimodal(
+                MultimodalRequest {
+                    messages: &messages[..],
+                    opts,
+                    images,
+                },
+                None,
+                max_new,
+                &[],
+                &mut cb,
+            )?
+        }
     };
     {
         let mut out = io::stdout().lock();

@@ -293,6 +293,7 @@ struct NiqQsaIndexerPrefill {
     int in_stride;
     float theta;
     int rope_delta;
+    const int* pos3;
 
     [[sycl::reqd_sub_group_size(32)]] void operator()(sycl::nd_item<1> it) const {
         const int tid = static_cast<int>(it.get_local_id(0));
@@ -300,7 +301,14 @@ struct NiqQsaIndexerPrefill {
         if (r >= count) return;
         const int d0 = tid, d1 = tid + 32, d2 = tid + 64, d3 = tid + 96;
         const float freq = sycl::exp2(-sycl::native::log2(theta) * (static_cast<float>(2 * tid) / 64.0f));
-        const float angle = static_cast<float>(start_pos + r + rope_delta) * freq;
+        float angle = static_cast<float>(start_pos + r + rope_delta) * freq;
+        if (pos3 != nullptr) {
+            const int* p3 = pos3 + static_cast<size_t>(start_pos + r) * 3u;
+            float p = static_cast<float>(p3[0]);
+            if (tid % 3 == 1) p = static_cast<float>(p3[1]);
+            else if (tid % 3 == 2) p = static_cast<float>(p3[2]);
+            angle = p * freq;
+        }
         const float c = sycl::native::cos(angle);
         const float s = sycl::native::sin(angle);
 
@@ -356,7 +364,14 @@ struct NiqQsaIndexerPrefill {
             const float n1 = (p1 * inv_rms) * static_cast<float>(k_norm_w[d1]);
             const float n2 = (p2 * inv_rms) * static_cast<float>(k_norm_w[d2]);
             const float n3 = (p3 * inv_rms) * static_cast<float>(k_norm_w[d3]);
-            const float b_angle = static_cast<float>(4 * b + rope_delta) * freq;
+            float b_angle = static_cast<float>(4 * b + rope_delta) * freq;
+            if (pos3 != nullptr) {
+                const int* pg = pos3 + static_cast<size_t>(4 * b) * 3u;
+                float p = static_cast<float>(pg[0]);
+                if (tid % 3 == 1) p = static_cast<float>(pg[1]);
+                else if (tid % 3 == 2) p = static_cast<float>(pg[2]);
+                b_angle = p * freq;
+            }
             const float bc = sycl::native::cos(b_angle);
             const float bs = sycl::native::sin(b_angle);
             bf16* c_dst = compressed_k + static_cast<size_t>(b) * 128u;
@@ -722,6 +737,7 @@ struct NiqQsaPrefillPrepare {
     float theta;
     float eps;
     int in_stride;
+    const int* pos3;
 
     [[sycl::reqd_sub_group_size(16)]] void operator()(sycl::nd_item<1> it) const {
         const int total_heads = num_heads_q + num_heads_kv;
@@ -733,6 +749,20 @@ struct NiqQsaPrefillPrepare {
         const int half_rot = rotary_dim >> 1;
         const float pos_f = static_cast<float>(start_pos + r);
         const float neg_log2 = -sycl::native::log2(theta) / static_cast<float>(rotary_dim);
+        float pos_t = pos_f, pos_h = pos_f, pos_w = pos_f;
+        if (pos3 != nullptr) {
+            const int* p3 = pos3 + static_cast<size_t>(start_pos + r) * 3u;
+            pos_t = static_cast<float>(p3[0]);
+            pos_h = static_cast<float>(p3[1]);
+            pos_w = static_cast<float>(p3[2]);
+        }
+        auto ang_at = [&](int d) -> float {
+            const float f = sycl::exp2(static_cast<float>(2 * d) * neg_log2);
+            float pv = pos_t;
+            if (d % 3 == 1) pv = pos_h;
+            else if (d % 3 == 2) pv = pos_w;
+            return pv * f;
+        };
         const bf16* row_qkv = full_qkv + static_cast<size_t>(r) * in_stride;
 
         if (head < num_heads_q) {
@@ -748,8 +778,7 @@ struct NiqQsaPrefillPrepare {
             for (int d = lid; d < half_rot; d += 16) {
                 const float v0 = static_cast<float>(bf16(static_cast<float>(in[d]) * inv_rms * static_cast<float>(q_norm[d])));
                 const float v1 = static_cast<float>(bf16(static_cast<float>(in[d + half_rot]) * inv_rms * static_cast<float>(q_norm[d + half_rot])));
-                const float freq = sycl::exp2(static_cast<float>(2 * d) * neg_log2);
-                const float angle = pos_f * freq;
+                const float angle = ang_at(d);
                 const float c = sycl::native::cos(angle);
                 const float s = sycl::native::sin(angle);
                 q_dst[d] = bf16(v0 * c - v1 * s);
@@ -777,8 +806,7 @@ struct NiqQsaPrefillPrepare {
         for (int d = lid; d < half_rot; d += 16) {
             const float v0 = static_cast<float>(bf16(static_cast<float>(k_in[d]) * inv_rms * static_cast<float>(k_norm[d])));
             const float v1 = static_cast<float>(bf16(static_cast<float>(k_in[d + half_rot]) * inv_rms * static_cast<float>(k_norm[d + half_rot])));
-            const float freq = sycl::exp2(static_cast<float>(2 * d) * neg_log2);
-            const float angle = pos_f * freq;
+            const float angle = ang_at(d);
             const float c = sycl::native::cos(angle);
             const float s = sycl::native::sin(angle);
             k_cache[base + d] = bf16(v0 * c - v1 * s);
@@ -940,3 +968,301 @@ struct NiqMoeDownInt6 {
 };
 
 }
+
+namespace niq {
+struct NiqVisGemmBiasAct {
+    const bf16* A;
+    const bf16* W;
+    const bf16* bias;
+    const bf16* res;
+    bf16* C;
+    int M;
+    int N;
+    int K;
+    int mode;
+
+    void operator()(sycl::nd_item<1> it) const {
+        auto ah = sycl::ext::oneapi::group_local_memory_for_overwrite<float[1024]>(it.get_group());
+        auto bh = sycl::ext::oneapi::group_local_memory_for_overwrite<float[1024]>(it.get_group());
+        float* as = *ah;
+        float* bs = *bh;
+        const int lid = static_cast<int>(it.get_local_id(0));
+        const int grid_n = (N + 31) >> 5;
+        const int gid = static_cast<int>(it.get_group(0));
+        const int mt = gid / grid_n;
+        const int nt = gid - mt * grid_n;
+        const int m0 = mt * 32;
+        const int n0 = nt * 32;
+        if (m0 >= M || n0 >= N) return;
+
+        const int ty = lid >> 4;
+        const int tx = lid & 15;
+        const int r0 = ty * 2, r1 = ty * 2 + 1;
+        const int c0 = tx * 2, c1 = tx * 2 + 1;
+        float a00 = 0.0f, a01 = 0.0f, a10 = 0.0f, a11 = 0.0f;
+        const int nkt = (K + 31) >> 5;
+        for (int kt = 0; kt < nkt; ++kt) {
+            for (int idx = lid; idx < 1024; idx += 256) {
+                const int r = idx >> 5;
+                const int k = idx & 31;
+                const int gm = m0 + r, gk = kt * 32 + k;
+                as[idx] = (gm < M && gk < K) ? static_cast<float>(A[static_cast<size_t>(gm) * K + gk]) : 0.0f;
+            }
+            for (int idx = lid; idx < 1024; idx += 256) {
+                const int k = idx >> 5;
+                const int c = idx & 31;
+                const int gn = n0 + c, gk = kt * 32 + k;
+                bs[idx] = (gn < N && gk < K) ? static_cast<float>(W[static_cast<size_t>(gn) * K + gk]) : 0.0f;
+            }
+            sycl::group_barrier(it.get_group());
+#pragma unroll
+            for (int kk = 0; kk < 32; ++kk) {
+                const float a0 = as[r0 * 32 + kk], a1 = as[r1 * 32 + kk];
+                const float b0 = bs[kk * 32 + c0], b1 = bs[kk * 32 + c1];
+                a00 += a0 * b0; a01 += a0 * b1;
+                a10 += a1 * b0; a11 += a1 * b1;
+            }
+            sycl::group_barrier(it.get_group());
+        }
+
+        auto store_one = [&](int rr, int cc, float v) {
+            const int gm = m0 + rr, gn = n0 + cc;
+            if (gm >= M || gn >= N) return;
+            if (bias != nullptr) v += static_cast<float>(bias[gn]);
+            if (mode == 1) {
+                v = 0.5f * v * (1.0f + sycl::tanh(0.7978845608028654f * (v + 0.044715f * v * v * v)));
+            } else if (mode == 2) {
+                v = 0.5f * v * (1.0f + sycl::erf(v * 0.7071067811865475f));
+            }
+            if (res != nullptr) v += static_cast<float>(res[static_cast<size_t>(gm) * N + gn]);
+            C[static_cast<size_t>(gm) * N + gn] = bf16(v);
+        };
+        store_one(r0, c0, a00);
+        store_one(r0, c1, a01);
+        store_one(r1, c0, a10);
+        store_one(r1, c1, a11);
+    }
+};
+
+struct NiqVisLayerNorm {
+    const bf16* x;
+    const bf16* w;
+    const bf16* b;
+    bf16* out;
+    int rows;
+    int dim;
+    float eps;
+
+    void operator()(sycl::nd_item<1> it) const {
+        auto rh = sycl::ext::oneapi::group_local_memory_for_overwrite<float[66]>(it.get_group());
+        float* red = *rh;
+        const int tid = static_cast<int>(it.get_local_id(0));
+        const int row = static_cast<int>(it.get_group(0));
+        if (row >= rows) return;
+        const bf16* xr = x + static_cast<size_t>(row) * dim;
+        float s = 0.0f;
+        for (int d = tid; d < dim; d += 64) s += static_cast<float>(xr[d]);
+        red[tid] = s;
+        sycl::group_barrier(it.get_group());
+        if (tid == 0) {
+            float t = 0.0f;
+            for (int i = 0; i < 64; ++i) t += red[i];
+            red[64] = t / static_cast<float>(dim);
+        }
+        sycl::group_barrier(it.get_group());
+        const float mean = red[64];
+        float v = 0.0f;
+        for (int d = tid; d < dim; d += 64) {
+            const float diff = static_cast<float>(xr[d]) - mean;
+            v += diff * diff;
+        }
+        red[tid] = v;
+        sycl::group_barrier(it.get_group());
+        if (tid == 0) {
+            float t = 0.0f;
+            for (int i = 0; i < 64; ++i) t += red[i];
+            red[65] = 1.0f / sycl::sqrt(t / static_cast<float>(dim) + eps);
+        }
+        sycl::group_barrier(it.get_group());
+        const float inv_std = red[65];
+        bf16* dst = out + static_cast<size_t>(row) * dim;
+        for (int d = tid; d < dim; d += 64) {
+            const float val = (static_cast<float>(xr[d]) - mean) * inv_std * static_cast<float>(w[d]) + static_cast<float>(b[d]);
+            dst[d] = bf16(val);
+        }
+    }
+};
+
+struct NiqVisAddPosEmbed {
+    bf16* x;
+    const bf16* pos;
+    const int* idx;
+    const float* w;
+    int rows;
+    int dim;
+
+    void operator()(sycl::nd_item<1> it) const {
+        const int row = static_cast<int>(it.get_group(0));
+        const int tid = static_cast<int>(it.get_local_id(0));
+        if (row >= rows) return;
+        const size_t ib = static_cast<size_t>(row) * 4u;
+        const size_t p0 = static_cast<size_t>(idx[ib + 0]) * dim;
+        const size_t p1 = static_cast<size_t>(idx[ib + 1]) * dim;
+        const size_t p2 = static_cast<size_t>(idx[ib + 2]) * dim;
+        const size_t p3 = static_cast<size_t>(idx[ib + 3]) * dim;
+        const float w0 = w[ib + 0], w1 = w[ib + 1], w2 = w[ib + 2], w3 = w[ib + 3];
+        for (int d = tid; d < dim; d += 64) {
+            const float acc = ((static_cast<float>(pos[p0 + d]) * w0 + static_cast<float>(pos[p1 + d]) * w1)
+                               + static_cast<float>(pos[p2 + d]) * w2)
+                              + static_cast<float>(pos[p3 + d]) * w3;
+            x[static_cast<size_t>(row) * dim + d] = bf16(static_cast<float>(x[static_cast<size_t>(row) * dim + d]) + acc);
+        }
+    }
+};
+
+struct NiqVisQkvBiasRope {
+    const bf16* in;
+    const bf16* bias;
+    const int* pos_hw;
+    bf16* out;
+    int P;
+    int dim;
+    int head_dim;
+    float theta;
+
+    void operator()(sycl::nd_item<1> it) const {
+        const int total = P * 2 * dim;
+        const int id = static_cast<int>(it.get_global_linear_id());
+        if (id >= total) return;
+        const int r = id / (2 * dim);
+        const int local = id - r * 2 * dim;
+        const int stride = 3 * dim;
+        if (local >= dim) {
+            const int vc = 2 * dim + (local - dim);
+            const size_t off = static_cast<size_t>(r) * stride + vc;
+            out[off] = bf16(static_cast<float>(in[off]) + static_cast<float>(bias[vc]));
+            return;
+        }
+        const int half_head = head_dim >> 1;
+        const int spatial = half_head >> 1;
+        const int num_heads = dim / head_dim;
+        const int j = local % half_head;
+        const int hp = local / half_head;
+        const int q_part = hp / num_heads;
+        const int h_idx = hp - q_part * num_heads;
+        const int col0 = q_part * dim + h_idx * head_dim + j;
+        const int col1 = col0 + half_head;
+        const size_t off0 = static_cast<size_t>(r) * stride + col0;
+        const size_t off1 = static_cast<size_t>(r) * stride + col1;
+        const float x0 = static_cast<float>(in[off0]) + static_cast<float>(bias[col0]);
+        const float x1 = static_cast<float>(in[off1]) + static_cast<float>(bias[col1]);
+        const int hpos = pos_hw[r * 2];
+        const int wpos = pos_hw[r * 2 + 1];
+        const int f_idx = (j < spatial) ? j : (j - spatial);
+        const float posv = (j < spatial) ? static_cast<float>(hpos) : static_cast<float>(wpos);
+        const float freq = sycl::exp2(-sycl::native::log2(theta) * (static_cast<float>(2 * f_idx) / static_cast<float>(2 * spatial)));
+        const float angle = posv * freq;
+        const float c = sycl::native::cos(angle);
+        const float sn = sycl::native::sin(angle);
+        out[off0] = bf16(x0 * c - x1 * sn);
+        out[off1] = bf16(x1 * c + x0 * sn);
+    }
+};
+
+struct NiqVisSdpa {
+    const bf16* qkv;
+    bf16* out;
+    int P;
+    int dim;
+    int num_heads;
+    float scale;
+    int head_dim;
+
+    void operator()(sycl::nd_item<1> it) const {
+        auto qh = sycl::ext::oneapi::group_local_memory_for_overwrite<float[72]>(it.get_group());
+        auto kh = sycl::ext::oneapi::group_local_memory_for_overwrite<bf16[4608]>(it.get_group());
+        auto vh = sycl::ext::oneapi::group_local_memory_for_overwrite<bf16[4608]>(it.get_group());
+        auto sh = sycl::ext::oneapi::group_local_memory_for_overwrite<float[64]>(it.get_group());
+        auto mh = sycl::ext::oneapi::group_local_memory_for_overwrite<float[4]>(it.get_group());
+        float* q_sl = *qh;
+        bf16* k_sl = *kh;
+        bf16* v_sl = *vh;
+        float* sc = *sh;
+        float* meta = *mh;
+
+        const int gid = static_cast<int>(it.get_group(0));
+        const int total_g = P * num_heads;
+        if (gid >= total_g) return;
+        const int row = gid / num_heads;
+        const int h = gid - row * num_heads;
+        const int tid = static_cast<int>(it.get_local_id(0));
+        const int hd = head_dim;
+        const int stride = 3 * dim;
+        const size_t q_off = static_cast<size_t>(row) * stride + static_cast<size_t>(h) * hd;
+
+        for (int d = tid; d < hd; d += 64) q_sl[d] = static_cast<float>(qkv[q_off + d]);
+        if (tid == 0) { meta[0] = -1e30f; meta[1] = 0.0f; meta[2] = 1.0f; }
+        sycl::group_barrier(it.get_group());
+
+        const int d0 = tid;
+        const int d1 = tid + 64;
+        float o0 = 0.0f, o1 = 0.0f;
+        for (int t0 = 0; t0 < P; t0 += 64) {
+            for (int idx = tid; idx < 64 * hd; idx += 64) {
+                const int kk = idx / hd;
+                const int d = idx - kk * hd;
+                const int gt = t0 + kk;
+                const size_t base = static_cast<size_t>(gt) * stride + static_cast<size_t>(dim) + static_cast<size_t>(h) * hd + d;
+                const size_t vbase = base + static_cast<size_t>(dim);
+                k_sl[kk * hd + d] = (gt < P) ? qkv[base] : bf16(0.0f);
+                v_sl[kk * hd + d] = (gt < P) ? qkv[vbase] : bf16(0.0f);
+            }
+            sycl::group_barrier(it.get_group());
+            if (tid < 64) {
+                float s = 0.0f;
+                if (t0 + tid < P) {
+                    const int kp = tid * hd;
+                    for (int d = 0; d < hd; ++d) s += q_sl[d] * static_cast<float>(k_sl[kp + d]);
+                    s *= scale;
+                } else {
+                    s = -1e30f;
+                }
+                sc[tid] = s;
+            }
+            sycl::group_barrier(it.get_group());
+            if (tid == 0) {
+                const int valid = (P - t0) < 64 ? (P - t0) : 64;
+                const float m_old = meta[0];
+                float m_new = m_old;
+                for (int j = 0; j < valid; ++j) if (sc[j] > m_new) m_new = sc[j];
+                const float alpha = sycl::exp(m_old - m_new);
+                float sum = 0.0f;
+                for (int j = 0; j < 64; ++j) {
+                    const float e = (j < valid) ? sycl::exp(sc[j] - m_new) : 0.0f;
+                    sc[j] = e;
+                    sum += e;
+                }
+                meta[1] = meta[1] * alpha + sum;
+                meta[0] = m_new;
+                meta[2] = alpha;
+            }
+            sycl::group_barrier(it.get_group());
+            const float alpha = meta[2];
+            float n0 = o0 * alpha, n1 = o1 * alpha;
+            for (int j = 0; j < 64; ++j) {
+                const float pj = sc[j];
+                const int vb = j * hd;
+                if (d0 < hd) n0 += pj * static_cast<float>(v_sl[vb + d0]);
+                if (d1 < hd) n1 += pj * static_cast<float>(v_sl[vb + d1]);
+            }
+            o0 = n0;
+            o1 = n1;
+            sycl::group_barrier(it.get_group());
+        }
+        const float l = meta[1];
+        bf16* dst = out + static_cast<size_t>(row) * dim + static_cast<size_t>(h) * hd;
+        if (d0 < hd) dst[d0] = bf16(o0 / l);
+        if (d1 < hd) dst[d1] = bf16(o1 / l);
+    }
+};
+} // namespace niq

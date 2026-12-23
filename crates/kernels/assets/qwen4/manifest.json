@@ -154,54 +154,74 @@
   },
   {
    "offset": 1646848,
-   "size": 50712
+   "size": 53120
   },
   {
-   "offset": 1697792,
-   "size": 30304
+   "offset": 1700096,
+   "size": 32344
   },
   {
-   "offset": 1728256,
+   "offset": 1732608,
    "size": 16944
   },
   {
-   "offset": 1745408,
+   "offset": 1749760,
    "size": 10816
   },
   {
-   "offset": 1756416,
+   "offset": 1760768,
    "size": 9632
   },
   {
-   "offset": 1766144,
+   "offset": 1770496,
+   "size": 46160
+  },
+  {
+   "offset": 1816832,
+   "size": 16448
+  },
+  {
+   "offset": 1833472,
+   "size": 10992
+  },
+  {
+   "offset": 1844480,
+   "size": 18832
+  },
+  {
+   "offset": 1863424,
+   "size": 23128
+  },
+  {
+   "offset": 1886720,
    "size": 27080
   },
   {
-   "offset": 1793280,
+   "offset": 1913856,
    "size": 27376
   },
   {
-   "offset": 1820672,
+   "offset": 1941248,
    "size": 35664
   },
   {
-   "offset": 1856512,
+   "offset": 1977088,
    "size": 19960
   },
   {
-   "offset": 1876480,
+   "offset": 1997056,
    "size": 36792
   },
   {
-   "offset": 1913344,
+   "offset": 2033920,
    "size": 63072
   },
   {
-   "offset": 1976576,
+   "offset": 2097152,
    "size": 30992
   },
   {
-   "offset": 2007808,
+   "offset": 2128384,
    "size": 87896
   }
  ],
@@ -414,7 +434,7 @@
     8
    ],
    "wg": 1,
-   "module": 49,
+   "module": 54,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -518,7 +538,7 @@
     4
    ],
    "wg": 16,
-   "module": 43,
+   "module": 48,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -543,7 +563,7 @@
     4
    ],
    "wg": 32,
-   "module": 44,
+   "module": 49,
    "slm": 1024,
    "priv": 0,
    "spill": 0,
@@ -567,7 +587,7 @@
     4
    ],
    "wg": 32,
-   "module": 45,
+   "module": 50,
    "slm": 24576,
    "priv": 0,
    "spill": 0,
@@ -589,7 +609,7 @@
     4
    ],
    "wg": 64,
-   "module": 48,
+   "module": 53,
    "slm": 38912,
    "priv": 0,
    "spill": 0,
@@ -621,7 +641,7 @@
     4
    ],
    "wg": 16,
-   "module": 47,
+   "module": 52,
    "slm": 5120,
    "priv": 0,
    "spill": 0,
@@ -642,7 +662,7 @@
     4
    ],
    "wg": 16,
-   "module": 46,
+   "module": 51,
    "slm": 1024,
    "priv": 0,
    "spill": 0,
@@ -823,7 +843,7 @@
     4
    ],
    "wg": 4,
-   "module": 50,
+   "module": 55,
    "slm": 4096,
    "priv": 0,
    "spill": 0,
@@ -983,7 +1003,8 @@
     4,
     4,
     4,
-    4
+    4,
+    8
    ],
    "wg": 32,
    "module": 38,
@@ -1051,6 +1072,118 @@
    "wg": 64,
    "module": 25,
    "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_vis_gemm": {
+   "symbol": "_ZTSN3niq17NiqVisGemmBiasActE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 256,
+   "module": 43,
+   "slm": 8192,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_vis_ln": {
+   "symbol": "_ZTSN3niq15NiqVisLayerNormE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4
+   ],
+   "wg": 64,
+   "module": 44,
+   "slm": 288,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_vis_pos": {
+   "symbol": "_ZTSN3niq17NiqVisAddPosEmbedE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    4,
+    4
+   ],
+   "wg": 64,
+   "module": 45,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_vis_rope": {
+   "symbol": "_ZTSN3niq17NiqVisQkvBiasRopeE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 64,
+   "module": 46,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_vis_sdpa": {
+   "symbol": "_ZTSN3niq10NiqVisSdpaE",
+   "args": [
+    8,
+    8,
+    4,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 64,
+   "module": 47,
+   "slm": 19008,
    "priv": 0,
    "spill": 0,
    "req_wg": [
@@ -1231,7 +1364,8 @@
     4,
     4,
     4,
-    4
+    4,
+    8
    ],
    "wg": 16,
    "module": 39,

@@ -116,10 +116,15 @@ def main():
         ("niq_ring_write", "NiqBf16RowsToF32Ring", [8, 8, 4, 4, 4, 4, 4], 64),
         ("niq_hc_mix_red", "NiqHcMixReduceSigmoid", [8, 8, 8, 4, 4, 4], 64),
         ("niq_ple_conv_pre", "NiqPleConvPrefill", [8, 8, 8, 4, 4, 4, 8, 8, 8], 64),
-        ("niq_qsa_idx_pre", "NiqQsaIndexerPrefill", [8] * 6 + [4] * 5, 32),
+        ("niq_qsa_idx_pre", "NiqQsaIndexerPrefill", [8] * 6 + [4] * 5 + [8], 32),
         ("niq_qsa_bscore", "NiqQsaBlockScoresPrefill", [8] * 3 + [4] * 3, 128),
         ("niq_qsa_topk", "NiqQsaSelectTopKPrefill", [8] * 2 + [4] * 5, 256),
         ("niq_dequant_int6", "NiqDequantInt6", [8, 4, 4, 4, 8], 64),
+        ("niq_vis_gemm", "NiqVisGemmBiasAct", [8] * 5 + [4] * 4, 256),
+        ("niq_vis_ln", "NiqVisLayerNorm", [8] * 4 + [4] * 3, 64),
+        ("niq_vis_pos", "NiqVisAddPosEmbed", [8] * 4 + [4] * 2, 64),
+        ("niq_vis_rope", "NiqVisQkvBiasRope", [8] * 4 + [4] * 4, 64),
+        ("niq_vis_sdpa", "NiqVisSdpa", [8, 8, 4, 4, 4, 4, 4], 64),
         ("niq_moe_gu_int6", "NiqMoeGuInt6", [8] * 5 + [4] * 3, 64),
         ("niq_moe_down_int6", "NiqMoeDownInt6", [8] * 5 + [4] * 3, 64),
         ("niq_swiglu", "NiqSwiglu", [8, 8, 4, 4], 64),
@@ -127,7 +132,7 @@ def main():
         ("niq_hc_down_epi", "NiqHcDownEpilogue", [8, 8, 8, 4, 4], 64),
         ("niq_gather_bf16", "NiqGatherRowsBf16", [8, 8, 8, 4, 4], 64),
         ("niq_ple_gv", "NiqPleGateValue", [8, 8, 8, 8, 4, 4, 4, 4], 16),
-        ("niq_qsa_pre_prep", "NiqQsaPrefillPrepare", [8] * 7 + [4] * 10, 16),
+        ("niq_qsa_pre_prep", "NiqQsaPrefillPrepare", [8] * 7 + [4] * 10 + [8], 16),
     ]
     for key, cname, args, wg in niq_defs:
         add_static(key, f"N3niq{len(cname)}{cname}E", args, wg)

@@ -306,7 +306,7 @@ int main(int argc, char** argv) {
         bf16_t* ck = bf(16384 * 128);
         bf16_t* iq = bf(size_t(count) * 512);
         q->parallel_for(sycl::nd_range<1>(sycl::range<1>(count * 32), sycl::range<1>(32)),
-                        NiqQsaIndexerPrefill{iqk, qn, ikn, ik, ck, iq, start_pos, count, 640, 10000000.0f, 0});
+                        NiqQsaIndexerPrefill{iqk, qn, ikn, ik, ck, iq, start_pos, count, 640, 10000000.0f, 0, nullptr});
         const int mb = (start_pos + count) >> 2;
         const int gpr = (mb + 7) / 8;
         float* sc = f32(size_t(count) * 16384);
@@ -345,7 +345,7 @@ int main(int argc, char** argv) {
     }
     q->parallel_for(sycl::nd_range<1>(sycl::range<1>(16 * 16), sycl::range<1>(16)), NiqPleGateValue{bf(16*2048), bf(16*2048), bf(4*2048), bf(16*2048), 16, 4, 2048, 0.022097087f});
     q->parallel_for(sycl::nd_range<1>(sycl::range<1>(64 * 18 * 16), sycl::range<1>(16)),
-                    NiqQsaPrefillPrepare{bf(64*9216), bf(256), bf(256), bf(64*4096), bf(64*4096), bf(2*8192*256), bf(2*8192*256), 0, 64, 16, 2, 256, 64, 8192, 10000000.0f, 1e-6f, 9216});
+                    NiqQsaPrefillPrepare{bf(64*9216), bf(256), bf(256), bf(64*4096), bf(64*4096), bf(2*8192*256), bf(2*8192*256), 0, 64, 16, 2, 256, 64, 8192, 10000000.0f, 1e-6f, 9216, nullptr});
     q->wait();
     ctx.sync_all();
 
@@ -372,6 +372,28 @@ int main(int argc, char** argv) {
                         NiqMoeGuInt6{md, map_p, ids_p, xp, hp, 8, 512, 2048});
         q->parallel_for(sycl::nd_range<1>(sycl::range<1>((8 * 2048 / 4) * 64), sycl::range<1>(64)),
                         NiqMoeDownInt6{md, map_p, ids_p, hp, da, 8, 2048, 512});
+    }
+
+    {
+        bf16_t* bp = bf(2 * 1024 * 1024);
+        bf16_t* outb = bf(2 * 1024 * 1024);
+        int* ip = i32(65536);
+        float* fp = f32(65536);
+        q->parallel_for(sycl::nd_range<1>(sycl::range<1>(4 * 256), sycl::range<1>(256)),
+                        NiqVisGemmBiasAct{bp, bp, bp, bp, outb, 16, 32, 32, 1});
+        q->parallel_for(sycl::nd_range<1>(sycl::range<1>(4 * 64), sycl::range<1>(64)),
+                        NiqVisLayerNorm{bp, bp, bp, outb, 4, 1152, 1e-6f});
+        q->parallel_for(sycl::nd_range<1>(sycl::range<1>(4 * 64), sycl::range<1>(64)),
+                        NiqVisAddPosEmbed{outb, bp, ip, fp, 4, 1152});
+        q->parallel_for(sycl::nd_range<1>(sycl::range<1>(4 * 64), sycl::range<1>(64)),
+                        NiqVisQkvBiasRope{bp, bp, ip, outb, 4, 1152, 72, 10000.0f});
+        q->parallel_for(sycl::nd_range<1>(sycl::range<1>(4 * 16 * 64), sycl::range<1>(64)),
+                        NiqVisSdpa{bp, outb, 4, 1152, 16, 0.11785f, 72});
+        q->parallel_for(sycl::nd_range<1>(sycl::range<1>(4 * 18 * 16), sycl::range<1>(16)),
+                        NiqQsaPrefillPrepare{bp, bp, bp, outb, outb, outb, outb, 0, 4, 16, 2, 256, 64, 4096, 10000000.0f, 1e-6f, 9216, nullptr});
+        q->parallel_for(sycl::nd_range<1>(sycl::range<1>(4 * 32), sycl::range<1>(32)),
+                        NiqQsaIndexerPrefill{bp, bp, bp, outb, outb, outb, 0, 4, 768, 10000000.0f, 0, nullptr});
+        q->wait();
     }
 
 return 0;

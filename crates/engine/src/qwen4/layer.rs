@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use super::hc::HcBufs;
 use super::types::*;
-use super::{Qwen4Model, StepStats};
+use super::{MmPrefillData, Qwen4Model, StepStats};
 use nihility_iq_kernels::qwen4::ops;
 
 impl Qwen4Model {
@@ -60,13 +60,35 @@ impl Qwen4Model {
         Ok(())
     }
 
-    fn fill_broadcast_h_prefill(&mut self, tokens: &[u32]) -> Result<(), EngineError> {
+    fn fill_broadcast_h_prefill(
+        &mut self,
+        tokens: &[u32],
+        start_pos: usize,
+        mm: Option<&MmPrefillData<'_>>,
+    ) -> Result<(), EngineError> {
         let mut bytes = Vec::with_capacity(tokens.len() * HC_WIDTH * 2);
         let mut row = [0u8; HIDDEN * 2];
         for &t in tokens {
             self.read_embed_row(t, &mut row)?;
             for _ in 0..HC_GROUPS {
                 bytes.extend_from_slice(&row);
+            }
+        }
+        if let Some(m) = mm {
+            for (i, _) in tokens.iter().enumerate() {
+                let gi = start_pos + i;
+                let frow = m.feat_row_at.get(gi).copied().unwrap_or(-1);
+                if frow < 0 {
+                    continue;
+                }
+                let fr = usize::try_from(frow).map_err(|_| EngineError::new("特征行号转换失败"))?;
+                let fs = fr * HIDDEN;
+                let fbytes: &[u8] = bytemuck::cast_slice(&m.features[fs..fs + HIDDEN]);
+                let base_b = i * HC_WIDTH * 2;
+                for g in 0..HC_GROUPS {
+                    bytes[base_b + g * HIDDEN * 2..base_b + (g + 1) * HIDDEN * 2]
+                        .copy_from_slice(fbytes);
+                }
             }
         }
         self.up.upload_to(&self.ps.h, &bytes)
@@ -90,6 +112,14 @@ impl Qwen4Model {
     /// # Errors
     /// 上下文超限或 GPU 前向失败时返回错误。
     pub fn prefill(&mut self, tokens: &[u32]) -> Result<Vec<f32>, EngineError> {
+        self.prefill_mm(tokens, None)
+    }
+
+    pub fn prefill_mm(
+        &mut self,
+        tokens: &[u32],
+        mm: Option<&MmPrefillData<'_>>,
+    ) -> Result<Vec<f32>, EngineError> {
         if tokens.is_empty() {
             return Err(EngineError::new("prefill 输入不能为空"));
         }
@@ -110,8 +140,8 @@ impl Qwen4Model {
             let count = (tokens.len() - off).min(self.ps.cap);
             let m_pad = ceil_div(count, 128) * 128;
             let start_pos = base_pos + off;
-            self.fill_broadcast_h_prefill(&tokens[off..off + count])?;
-            self.prefill_layers_chunk(start_pos, count, m_pad)?;
+            self.fill_broadcast_h_prefill(&tokens[off..off + count], start_pos, mm)?;
+            self.prefill_layers_chunk(start_pos, count, m_pad, mm)?;
             off += count;
         }
 
@@ -143,6 +173,8 @@ impl Qwen4Model {
         let heads: Vec<i32> = vec![head_val; n_gdn];
         self.up
             .upload_to(&self.gdn_heads, bytemuck::cast_slice(&heads))?;
+        self.rope_delta = mm.map_or(0, |m| m.rope_delta);
+        self.mrope_present = mm.is_some();
         self.prefill_wait_ms = t0.elapsed().as_secs_f64() * 1000.0;
         self.logits_f32_from_host()
     }
@@ -152,7 +184,34 @@ impl Qwen4Model {
         start_pos: usize,
         count: usize,
         m_pad: usize,
+        mm: Option<&MmPrefillData<'_>>,
     ) -> Result<(), EngineError> {
+        let pos3_ptr = if let Some(m) = mm {
+            {
+                let dst = self.mrope_host.slice_mut::<i32>()?;
+                let sub = dst
+                    .get_mut(..count * 3)
+                    .ok_or_else(|| EngineError::new("mrope_host 长度不足"))?;
+                let pslice = m
+                    .pos3
+                    .get(start_pos..start_pos + count)
+                    .ok_or_else(|| EngineError::new("pos3 切片越界"))?;
+                for (i, p) in pslice.iter().enumerate() {
+                    sub[i * 3] = p[0];
+                    sub[i * 3 + 1] = p[1];
+                    sub[i * 3 + 2] = p[2];
+                }
+            }
+            self.imm.copy(
+                self.mrope_dev.offset_addr(start_pos * 12),
+                self.mrope_host.addr(),
+                count * 12,
+            )?;
+            self.imm.barrier()?;
+            self.mrope_dev.addr()
+        } else {
+            0
+        };
         let ple_layer = self.cfg.ple_layer.unwrap_or(1);
         for l in 0..self.cfg.n_layer {
             if l == ple_layer {
@@ -180,7 +239,7 @@ impl Qwen4Model {
                 (y_prev, inj_prev),
             )?;
             if self.weights.layers[l].qsa.is_some() {
-                self.qsa_prefill(&self.imm, l, start_pos, count, m_pad)?;
+                self.qsa_prefill(&self.imm, l, start_pos, count, m_pad, pos3_ptr)?;
             } else {
                 self.gdn_prefill(&self.imm, l, start_pos, count, m_pad)?;
             }

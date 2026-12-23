@@ -18,11 +18,13 @@ nihility-iq-ze = { path = "crates/ze" }
 nihility-iq-kernels = { path = "crates/kernels" }
 
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "original-uri", "query", "tokio"] }
+base64 = { version = "0.22", default-features = false, features = ["std"] }
 bytemuck = { version = "1.25", default-features = false, features = ["derive"] }
 clap = { version = "4.6", default-features = false, features = ["std", "color", "help", "usage", "error-context", "suggestions", "derive", "env"] }
 fancy-regex = { version = "0.14", default-features = false, features = ["std", "unicode", "perf"] }
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink", "async-await"] }
 half = { version = "2.7", default-features = false, features = ["std"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 libloading = { version = "0.8", default-features = false, features = [] }
 serde ={ version = "1.0", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0", default-features = false, features = ["std"] }

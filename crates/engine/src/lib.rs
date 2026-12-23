@@ -11,5 +11,6 @@ pub(crate) mod st;
 pub(crate) mod qwen4;
 pub mod sync;
 pub mod tokenizer;
+pub mod vision;
 
 pub use error::EngineError;

@@ -78,6 +78,9 @@ enum Command {
         /// 关闭思考模式
         #[arg(long, default_value_t = false)]
         no_think: bool,
+        /// 输入图像文件路径（可重复传入多张）
+        #[arg(short = 'i', long = "image", value_name = "PATH")]
+        images: Vec<PathBuf>,
         /// 推理强度（xhigh/high/low/off）
         #[arg(long)]
         reasoning_effort: Option<String>,
@@ -194,6 +197,7 @@ fn run() -> Result<(), AppError> {
             top_p,
             greedy,
             no_think,
+            images,
             reasoning_effort,
         } => commands::chat(ChatArgs {
             model,
@@ -204,6 +208,7 @@ fn run() -> Result<(), AppError> {
             top_p,
             greedy,
             no_think,
+            images,
             reasoning_effort,
         }),
         Command::Bench { model, pp, tg } => commands::bench(&BenchArgs { model, pp, tg }),

@@ -13,6 +13,49 @@ pub struct TextPart {
     /// 文本内容
     #[serde(default)]
     pub text: Option<String>,
+    /// `OpenAI` 图像 URL 字段
+    #[serde(default)]
+    pub image_url: Option<ImageUrlField>,
+    /// 图像路径或 URL 字段
+    #[serde(default)]
+    pub image: Option<String>,
+    /// 扁平 URL 字段
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// 图像 URL 字段格式。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ImageUrlField {
+    /// 直接字符串
+    Url(String),
+    /// 嵌套 URL 对象
+    Obj {
+        /// 图片地址
+        url: String,
+    },
+}
+
+impl TextPart {
+    /// 若为图像片段则返回其来源字符串。
+    #[must_use]
+    pub fn image_source(&self) -> Option<String> {
+        if self.part_type != "image" && self.part_type != "image_url" {
+            return None;
+        }
+        if let Some(s) = &self.image {
+            return Some(s.clone());
+        }
+        if let Some(u) = &self.url {
+            return Some(u.clone());
+        }
+        match &self.image_url {
+            Some(ImageUrlField::Url(u)) => Some(u.clone()),
+            Some(ImageUrlField::Obj { url }) => Some(url.clone()),
+            None => None,
+        }
+    }
 }
 
 /// 消息内容。
@@ -139,6 +182,38 @@ impl SegBuilder {
         self.segs.push(Segment::Special(tok.special_id(text)?));
         Ok(())
     }
+
+    fn user_content(&mut self, tok: &Tokenizer, c: &Option<Content>) -> Result<(), EngineError> {
+        match c {
+            None => Ok(()),
+            Some(Content::Text(s)) => {
+                self.text(s);
+                Ok(())
+            }
+            Some(Content::Parts(parts)) => {
+                for p in parts {
+                    if p.part_type == "text" {
+                        if let Some(t) = &p.text {
+                            self.text(t);
+                        }
+                    } else if p.part_type == "image" || p.part_type == "image_url" {
+                        if p.image_source().is_none() {
+                            return Err(EngineError::new("图像内容片段缺少图片来源"));
+                        }
+                        self.special(tok, "<|vision_start|>")?;
+                        self.special(tok, "<|image_pad|>")?;
+                        self.special(tok, "<|vision_end|>")?;
+                    } else {
+                        return Err(EngineError::new(format!(
+                            "不支持的内容片段类型 {}",
+                            p.part_type
+                        )));
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 fn content_str(c: &Option<Content>) -> Result<String, EngineError> {
@@ -262,7 +337,7 @@ pub fn encode_chat(
     encode_segments(tok, &segs)
 }
 
-fn render_segments(
+pub(crate) fn render_segments(
     tok: &Tokenizer,
     messages: &[Message],
     opts: &TemplateOptions,
@@ -289,7 +364,15 @@ fn render_segments(
             m.role.as_str()
         };
         match role {
-            "system" | "user" => {
+            "user" => {
+                b.special(tok, "<|im_start|>")?;
+                b.text(role);
+                b.text("\n");
+                b.user_content(tok, &m.content)?;
+                b.special(tok, "<|im_end|>")?;
+                b.text("\n");
+            }
+            "system" => {
                 b.special(tok, "<|im_start|>")?;
                 b.text(role);
                 b.text("\n");
