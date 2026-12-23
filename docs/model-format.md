@@ -36,11 +36,50 @@ models/qwen4-35b-a3b/
 
 ## 获取权重
 
-### 直接下载预转换权重（推荐）
+权重已镜像到 HuggingFace 与 ModelScope（约 52.5 GB，Apache-2.0）：
+- HuggingFace：`nihilityer/Qwen4-35B-A3B-int6`（<https://huggingface.co/nihilityer/Qwen4-35B-A3B-int6>）
+- ModelScope：`nihilityers/Qwen4-35B-A3B-int6`（<https://www.modelscope.cn/models/nihilityers/Qwen4-35B-A3B-int6>）
 
-已上传至 HuggingFace：[nihilityer/Qwen4-35B-A3B-int6](https://huggingface.co/nihilityer/Qwen4-35B-A3B-int6)（约 52.5 GB，许可证 Apache-2.0）。
+### `niq model download` 内置下载（推荐）
+
+纯 Rust 实现（`ureq` + `rustls`），不依赖外部 `curl` 子进程，在 Linux 与 Windows 上行为一致：
 
 ```bash
+# ModelScope 源（默认，直连国内节点）
+niq model download
+
+# HuggingFace 官方站 + 指定代理
+niq model download --source huggingface --proxy http://127.0.0.1:1080
+
+# HF 镜像站（hf-mirror.com）
+niq model download --source hf-mirror
+
+# 自定义镜像/代理站点（HF 兼容或 ModelScope 兼容接口均可自动识别）
+niq model download --source custom --endpoint https://my-mirror.example.com --repo owner/repo
+```
+
+常用参数：
+
+| 参数 | 说明 |
+|---|---|
+| `--source` | 下载源：`modelscope`（默认，别名 `ms`）、`huggingface`（别名 `hf`）、`hf-mirror`（别名 `mirror`）、`custom` |
+| `--repo <owner/name>` | 覆盖默认仓库 ID（默认随 `--source` 选择上面的对应仓库） |
+| `-m, --model <目录>` | 本地保存目录，默认 `models/qwen4-35b-a3b`（与推理命令默认 `-m` 一致） |
+| `--revision <分支>` | 版本分支/标签（HF 系默认 `main`，ModelScope 默认 `master`） |
+| `--endpoint <URL>` | 覆盖所选下载源的站点根地址（用于任意镜像站或自建代理网关） |
+| `--proxy <URL>` | HTTP/HTTPS/SOCKS5 代理地址（如 `http://127.0.0.1:1080`）；未指定时自动读取 `ALL_PROXY`、`HTTPS_PROXY`、`HTTP_PROXY` 等环境变量并遵循 `NO_PROXY` |
+| `--workers <N>` | 并发下载文件数，默认 `4` |
+
+下载行为：
+- **断点续传**：先写入 `<文件名>.part`，中断后重跑命令会按 `Range: bytes=...-` 从断点续传，完成后原子重命名为正式文件；若服务端不支持 Range（返回 200）则自动重写完整文件。
+- **完整性校验**：对比远端返回的内容 SHA-256（HF `lfs.sha256` 与 ModelScope `Sha256` 均已实测为内容哈希），校验失败会清理损坏临时文件并重试（最多 8 次，逐次退避）。
+- **幂等重跑**：目标文件大小匹配且 SHA-256 校验通过时直接跳过，已下载部分不会重复拉取。
+- **接口路由**：HF 官方/镜像使用标准 `/api/models/<repo>/revision/<rev>?blobs=true` 与 `/<repo>/resolve/<rev>/<path>`；ModelScope 使用 `/api/v1/models/<repo>/repo/files` 列表与 `/<repo>/resolve/<rev>/<path>` 下载。因此自定义 `--endpoint` 镜像站只要兼容其中一种协议即可使用。
+
+### 平台官方 CLI 下载（备选）
+
+```bash
+# HuggingFace
 pip install -U huggingface_hub
 hf download nihilityer/Qwen4-35B-A3B-int6 --local-dir models/qwen4-35b-a3b
 ```

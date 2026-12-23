@@ -26,11 +26,12 @@ futures-util = { version = "0.3", default-features = false, features = ["std", "
 half = { version = "2.7", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 libloading = { version = "0.8", default-features = false, features = [] }
-serde ={ version = "1.0", default-features = false, features = ["std", "derive"] }
+serde = { version = "1.0", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
 sha2 = { version = "0.10", default-features = false, features = [] }
 thiserror = { version = "2.0", default-features = false, features = ["std"] }
 tokio = { version = "1.53", default-features = false, features = ["rt-multi-thread", "macros", "sync", "net", "time", "signal"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls", "socks-proxy", "win-system-proxy"] }
 tracing = { version = "0.1", default-features = false, features = ["std", "attributes"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "ansi", "registry", "smallvec", "tracing-log", "env-filter"] }
 

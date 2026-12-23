@@ -2,6 +2,7 @@
 
 mod commands;
 mod error;
+mod model_dl;
 mod runtime_dl;
 mod server;
 
@@ -10,6 +11,7 @@ use commands::{BenchArgs, ChatArgs, ModelArgs};
 use error::AppError;
 use nihility_iq_engine::sampler::SampleParams;
 use std::io;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
@@ -28,6 +30,11 @@ enum Command {
     Runtime {
         #[command(subcommand)]
         action: RuntimeAction,
+    },
+    /// 模型权重下载管理
+    Model {
+        #[command(subcommand)]
+        action: ModelAction,
     },
     /// 查看 GPU 与模型元信息
     Inspect {
@@ -140,6 +147,34 @@ enum RuntimeAction {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum ModelAction {
+    /// 下载模型权重到本地目录
+    Download {
+        /// 下载源站点
+        #[arg(long, value_enum, default_value = "modelscope")]
+        source: model_dl::ModelSourceArg,
+        /// 远端仓库 ID（默认内置权重仓库）
+        #[arg(long)]
+        repo: Option<String>,
+        /// 保存目录
+        #[arg(short = 'm', long, default_value = "models/qwen4-35b-a3b")]
+        model: PathBuf,
+        /// 版本分支（HF 默认 main，ModelScope 默认 master）
+        #[arg(long)]
+        revision: Option<String>,
+        /// 自定义站点根地址（覆盖所选站点的默认地址）
+        #[arg(long)]
+        endpoint: Option<String>,
+        /// HTTP/HTTPS/SOCKS5 代理地址（默认读取 `HTTPS_PROXY` 等环境变量）
+        #[arg(long)]
+        proxy: Option<String>,
+        /// 并发下载文件数
+        #[arg(long, default_value = "4")]
+        workers: NonZeroUsize,
+    },
+}
+
 fn main() {
     match tracing_subscriber::fmt()
         .with_writer(io::stderr)
@@ -178,6 +213,25 @@ fn run() -> Result<(), AppError> {
                 dir,
                 proxy,
                 compute_tag,
+            }),
+        },
+        Command::Model { action } => match action {
+            ModelAction::Download {
+                source,
+                repo,
+                model,
+                revision,
+                endpoint,
+                proxy,
+                workers,
+            } => model_dl::download_model(&model_dl::ModelDownloadArgs {
+                source,
+                repo,
+                dir: model,
+                revision,
+                endpoint,
+                proxy,
+                workers,
             }),
         },
         Command::Inspect { model } => commands::inspect(&model),

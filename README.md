@@ -38,14 +38,18 @@
 
 ### 3. 准备模型权重
 
-直接下载已转换好的权重（约 52.5 GB，Apache-2.0）到默认目录：
+使用内置命令下载已转换好的权重（约 52.5 GB，Apache-2.0）到默认目录 `models/qwen4-35b-a3b`，纯 Rust 下载器不依赖 `curl`，支持断点续传和 SHA-256 校验：
 
 ```bash
-pip install -U huggingface_hub
-hf download nihilityer/Qwen4-35B-A3B-int6 --local-dir models/qwen4-35b-a3b
+# ModelScope（默认源，国内直连）
+./target/release/niq model download
+
+# HuggingFace 官方站（可指定代理）或 hf-mirror 镜像站
+./target/release/niq model download --source huggingface --proxy http://127.0.0.1:1080
+./target/release/niq model download --source hf-mirror
 ```
 
-模型格式说明与自行转换脚本用法见 [docs/model-format.md](docs/model-format.md)。
+模型同时镜像在 [HuggingFace](https://huggingface.co/nihilityer/Qwen4-35B-A3B-int6) 与 [ModelScope](https://www.modelscope.cn/models/nihilityers/Qwen4-35B-A3B-int6)。镜像站自定义、代理环境变量、断点续传与自行转换脚本详见 [docs/model-format.md](docs/model-format.md)。
 
 ### 4. 运行
 
