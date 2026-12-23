@@ -84,8 +84,6 @@ def main():
         add_obs(f"moe_front_r{r}", f"EsimdMoeFrontFusedKernelILi{r}ELi2ELi8EEE")
     add_obs("router_topk256", "EsimdRouterSoftmaxTopK256KernelE")
 
-    add_obs("moe_gu_routed", "EsimdMoeNested256GateUpSwigluRoutedKernelILNS_6detail13RoutedMoeModeE0EEE")
-    add_obs("moe_down_routed", "EsimdMoeNested256DownToRankRoutedF32KernelILNS_6detail13RoutedMoeModeE0EEE")
     add_obs("moe_accum", "EsimdMoeOrderedAccumulateKernelE")
     add_obs("gdn_dec", "EsimdGdnDecodeBf16KernelILb1EEE")
     add_obs("gdn_commit", "EsimdGdnCommitConvHistoryKernelE")
@@ -121,7 +119,9 @@ def main():
         ("niq_qsa_idx_pre", "NiqQsaIndexerPrefill", [8] * 6 + [4] * 5, 32),
         ("niq_qsa_bscore", "NiqQsaBlockScoresPrefill", [8] * 3 + [4] * 3, 128),
         ("niq_qsa_topk", "NiqQsaSelectTopKPrefill", [8] * 2 + [4] * 5, 256),
-        ("niq_dequant_nf4", "NiqDequantNf4Nested", [8, 4, 4, 4, 8], 64),
+        ("niq_dequant_int6", "NiqDequantInt6", [8, 4, 4, 4, 8], 64),
+        ("niq_moe_gu_int6", "NiqMoeGuInt6", [8] * 5 + [4] * 3, 64),
+        ("niq_moe_down_int6", "NiqMoeDownInt6", [8] * 5 + [4] * 3, 64),
         ("niq_swiglu", "NiqSwiglu", [8, 8, 4, 4], 64),
         ("niq_moe_red", "NiqMoeGatherReduce", [8] * 4 + [4] * 4 + [8] * 2, 64),
         ("niq_hc_down_epi", "NiqHcDownEpilogue", [8, 8, 8, 4, 4], 64),
@@ -131,6 +131,9 @@ def main():
     ]
     for key, cname, args, wg in niq_defs:
         add_static(key, f"N3niq{len(cname)}{cname}E", args, wg)
+    for r in (2, 3, 4):
+        add_static(f"hc_down_r{r}", f"EsimdHcDecodeDownInjectKernelILi{r}EEE", [8] * 5 + [4] * 3, 16)
+        add_static(f"hc_up_r{r}", f"EsimdHcDecodeUpMixKernelILi{r}ELi256EEE", [8] * 4 + [4], 32)
 
     ze = C.CDLL("libze_loader.so.1")
     P, U32, SZ, I32 = C.c_void_p, C.c_uint32, C.c_size_t, C.c_int32

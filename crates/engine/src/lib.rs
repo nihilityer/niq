@@ -6,6 +6,7 @@ pub mod engine;
 pub mod error;
 
 pub mod sampler;
+pub(crate) mod st;
 
 pub(crate) mod qwen4;
 pub mod sync;

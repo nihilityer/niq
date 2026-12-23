@@ -7,7 +7,6 @@ use nihility_iq_engine::config::ModelConfig;
 use nihility_iq_engine::engine::{Engine, EngineConfig};
 use nihility_iq_engine::sampler::SampleParams;
 use nihility_iq_engine::tokenizer::Tokenizer;
-use nihility_iq_gguf::format::ModelGguf;
 use nihility_iq_ze::ZeContext;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -15,8 +14,8 @@ use std::path::{Path, PathBuf};
 /// 模型与后端公共参数。
 #[derive(Debug, Clone, Args)]
 pub struct ModelArgs {
-    /// 模型首分片 GGUF 路径
-    #[arg(short = 'm', long)]
+    /// 原生模型目录路径（含 config.json 与 safetensors）
+    #[arg(short = 'm', long, default_value = "models/qwen4-35b-a3b")]
     pub model: PathBuf,
     /// 最大上下文长度
     #[arg(long, default_value_t = 40960)]
@@ -24,48 +23,39 @@ pub struct ModelArgs {
     /// 显存专家缓存预算（GB）
     #[arg(long, default_value_t = 9.0)]
     pub vram_expert_gb: f64,
-    /// `MoE` 策略：hybrid 或 cpu
-    #[arg(long, default_value = "hybrid")]
-    pub moe_policy: String,
-}
-
-impl ModelArgs {
-    fn cache_gb(&self) -> Result<f64, AppError> {
-        match self.moe_policy.as_str() {
-            "hybrid" => Ok(self.vram_expert_gb),
-            "cpu" => Ok(0.0),
-            other => Err(AppError::new(format!(
-                "未知 moe-policy: {other}（可选 hybrid 或 cpu）"
-            ))),
-        }
-    }
 }
 
 /// `inspect` 命令。
-pub fn inspect(model: Option<PathBuf>) -> Result<(), AppError> {
+#[derive(Debug, serde::Deserialize)]
+struct IndexSummary {
+    weight_map: std::collections::HashMap<String, String>,
+}
+
+/// `inspect` 命令。
+pub fn inspect(model: &Path) -> Result<(), AppError> {
     let ctx = ZeContext::init()?;
     let mut info = serde_json::json!({
         "backend": "level_zero_native_dg2",
         "compute_ordinal": ctx.compute_ordinal(),
         "copy_ordinal": ctx.copy_ordinal(),
     });
-    if let Some(path) = model {
-        let gguf = ModelGguf::open(&path).map_err(|e| AppError::new(e.message))?;
-        let cfg = ModelConfig::from_gguf(&gguf)?;
-        let tok = Tokenizer::from_gguf(&gguf)?;
-        info["model"] = serde_json::json!({
-            "path": path.display().to_string(),
-            "shards": gguf.shard_count(),
-            "tensor_count": gguf.tensors.len(),
-            "layers": cfg.n_layer,
-            "hidden": cfg.hidden,
-            "experts": cfg.n_expert,
-            "top_k_experts": cfg.n_expert_used,
-            "ple_layer": cfg.ple_layer,
-            "vocab_size": tok.vocab_size(),
-            "eos_id": tok.eos_id,
-        });
-    }
+    let cfg = ModelConfig::from_dir(model)?;
+    let tok = Tokenizer::from_hf_dir(model)?;
+    let idx: IndexSummary =
+        serde_json::from_slice(&std::fs::read(model.join("model.safetensors.index.json"))?)?;
+    let shard_set: std::collections::BTreeSet<&String> = idx.weight_map.values().collect();
+    info["model"] = serde_json::json!({
+        "path": model.display().to_string(),
+        "shards": shard_set.len(),
+        "tensor_count": idx.weight_map.len(),
+        "layers": cfg.n_layer,
+        "hidden": cfg.hidden,
+        "experts": cfg.n_expert,
+        "top_k_experts": cfg.n_expert_used,
+        "ple_layer": cfg.ple_layer,
+        "vocab_size": tok.vocab_size(),
+        "eos_id": tok.eos_id,
+    });
     let mut out = io::stdout().lock();
     writeln!(out, "{}", serde_json::to_string_pretty(&info)?)?;
     Ok(())
@@ -88,8 +78,7 @@ pub fn tokenize(
             buf
         }
     };
-    let gguf = ModelGguf::open(model).map_err(|e| AppError::new(e.message))?;
-    let tok = Tokenizer::from_gguf(&gguf)?;
+    let tok = Tokenizer::from_hf_dir(model)?;
     let ids = if chat {
         let msgs = vec![Message {
             role: "user".to_owned(),
@@ -187,7 +176,7 @@ fn make_engine_cfg(args: &ModelArgs, sample: SampleParams) -> Result<EngineConfi
     Ok(EngineConfig {
         model_path: args.model.clone(),
         max_ctx: args.ctx,
-        expert_cache_gb: args.cache_gb()?,
+        expert_cache_gb: args.vram_expert_gb,
         sample,
         seed: 1234,
     })

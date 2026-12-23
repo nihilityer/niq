@@ -31,14 +31,14 @@ enum Command {
     },
     /// 查看 GPU 与模型元信息
     Inspect {
-        /// 模型首分片路径（可选）
-        #[arg(short = 'm', long)]
-        model: Option<PathBuf>,
+        /// 原生模型目录路径
+        #[arg(short = 'm', long, default_value = "models/qwen4-35b-a3b")]
+        model: PathBuf,
     },
     /// 分词并输出 token 编号序列
     Tokenize {
-        /// 模型首分片路径
-        #[arg(short = 'm', long)]
+        /// 原生模型目录路径
+        #[arg(short = 'm', long, default_value = "models/qwen4-35b-a3b")]
         model: PathBuf,
         /// 输入文本
         #[arg(short = 't', long)]
@@ -177,7 +177,7 @@ fn run() -> Result<(), AppError> {
                 compute_tag,
             }),
         },
-        Command::Inspect { model } => commands::inspect(model),
+        Command::Inspect { model } => commands::inspect(&model),
         Command::Tokenize {
             model,
             text,
@@ -217,14 +217,7 @@ fn run() -> Result<(), AppError> {
             top_k,
             top_p,
         } => {
-            if model.moe_policy != "hybrid" && model.moe_policy != "cpu" {
-                return Err(AppError::new("moe-policy 仅支持 hybrid 或 cpu"));
-            }
-            let expert_cache_gb = if model.moe_policy == "cpu" {
-                0.0
-            } else {
-                model.vram_expert_gb
-            };
+            let expert_cache_gb = model.vram_expert_gb;
             let opts = server::ServeOptions {
                 host,
                 port,

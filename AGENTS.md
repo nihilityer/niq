@@ -9,7 +9,7 @@
 - 操作系统分支只允许出现在 `crates/ze`（Level Zero 动态库加载、跨平台定位读）与运行时管理模块 `apps/iq/src/runtime_dl.rs` 中；其余代码不写 `cfg(windows)`、`cfg(unix)`、`cfg(target_os = ...)`，也不写 `std::os::unix` / `std::os::windows`。
 - 运行时 100% 纯 Rust：直接 FFI 调用 `libze_loader`（Linux `libze_loader.so.1`、Windows `ze_loader.dll`），不链接 `libsycl`，不依赖 C++ 桥接动态库。
 - DG2 原生 XMX/ESIMD 内核以 `.zebin` 预编译形式内嵌在二进制中，按模型族放在 `crates/kernels/assets/<model>/`；其构建期导出工具在 `tools/ze_kernels/`，只在构建期使用。
-- 模型权重目录包含 `dense_bf16.bin`、`experts_nf4.bin`、`weights_index.json` 与 `ple_nf4/`，通过 `NIQ_WEIGHTS_DIR` 或模型 GGUF 同级 `qwen4_l0_weights/` 目录解析。
+- 原生模型目录只包含标准 `safetensors` 分片、`model.safetensors.index.json`、`config.json`、`generation_config.json`、`tokenizer.json`、`tokenizer_config.json` 等标准文件，放在 `models/<模型名>/`（`models/` 已加入 `.gitignore`），通过 `-m <目录>` 指定（默认 `models/qwen4-35b-a3b`）。不使用 GGUF，权重文件只读打开绝不修改。
 - Level Zero 用户态运行时可通过 `niq runtime download` 免 root 下载到可执行文件旁 `runtime/` 目录，`crates/ze` 会自动发现并预加载依赖库；也可用 `NIQ_RUNTIME_DIR` 指定目录。
 - 不做容器化部署：不写 Dockerfile、compose 或 Kubernetes 清单。
 - 失败不得降级：返回 `Ok` 必须代表函数声明的目标已经达成；必要步骤失败直接报错，不降级为警告或静默跳过。
@@ -23,12 +23,12 @@ nihility-iq/
 ├── rust-toolchain.toml 工具链版本
 ├── AGENTS.md           本文件
 ├── crates/             库
-│   ├── gguf/           GGUF 解析、张量视图、量化反量化（包名 nihility-iq-gguf）
 │   ├── ze/             Level Zero FFI 动态加载与 RAII 安全封装（包名 nihility-iq-ze）
 │   ├── kernels/        按模型族封装的预编译原生内核资产与算子启动（包名 nihility-iq-kernels）
 │   └── engine/         分词、chat 模板、模型前向、专家缓存、采样与推理引擎（包名 nihility-iq-engine）
-└── apps/               可执行程序
-    └── iq/             `niq` 命令行与 OpenAI HTTP/SSE 服务（包名 nihility-iq，含 serve 与 runtime download）
+├── apps/               可执行程序
+│   └── iq/             `niq` 命令行与 OpenAI HTTP/SSE 服务（包名 nihility-iq，含 serve 与 runtime download）
+└── models/             本地模型目录（git 忽略，标准 safetensors + 标准 tokenizer 文件）
 ```
 
 - 库放 `crates/`，可执行程序放 `apps/`。
@@ -57,7 +57,7 @@ nihility-iq/
 - 成员一律 `[lints] workspace = true`，不写本地副本。
 - 工作区 lint 全部为 deny；必要例外只在局部使用 `#[allow(..., reason = "...")]` 并写明原因。
 - 不得出现 `unwrap()`、`expect()`、`panic!()`、`todo!()`、`unimplemented!()`、`println!()`、`eprintln!()`、`dbg!()`、`mod.rs`、不安全代码（`unsafe_code = "deny"`）。
-- 需要 SIMD 时使用安全的 Rust 类型与自动向量化或封装在依赖库内的 SIMD；除只读 `mmap` 映射、封装的 AVX2/FMA 内建函数模块（`crates/gguf/src/quant_avx2.rs`）、Level Zero FFI 与 USM 封装模块（`crates/ze/`）外不写 `unsafe` 代码，`crates/ze/` 目录内统一在模块入口用 `#[allow(unsafe_code, reason = "...")]` 声明并对外只暴露安全 RAII 封装。
+- 需要 SIMD 时使用安全的 Rust 类型与自动向量化或封装在依赖库内的 SIMD；除 Level Zero FFI 与 USM 封装模块（`crates/ze/`）外不写 `unsafe` 代码，`crates/ze/` 目录内统一在模块入口用 `#[allow(unsafe_code, reason = "...")]` 声明并对外只暴露安全 RAII 封装。
 - 截断/符号转换的 `as` 被禁，使用 `u32::from`、`usize::from`、`try_from` 等受检转换。
 - 例外：
   - 进程入口 `main` 仅在启动期允许 `#[allow(clippy::print_stderr, reason = "启动期无日志通道")]`；
@@ -89,4 +89,4 @@ cargo doc --workspace --no-deps
 ## 5. 服务运行约束
 
 - 默认服务监听 `127.0.0.1:8091`，不改动用户其它正在运行的服务配置；除非使用者明确要求，不执行 `systemctl` 写操作。
-- 模型文件以只读 `mmap` 方式打开，绝不修改原始权重文件。
+- 模型权重文件以只读方式打开，绝不修改原始权重文件。

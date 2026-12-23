@@ -23,8 +23,8 @@ pub const fn moe_plan_layout(cap: usize) -> MoePlanLayout {
     let rw_off = rowmap_off + a_rows_bytes;
     MoePlanLayout {
         gu_desc_off: 0,
-        dn_desc_off: 12288,
-        wave_off: 24576,
+        dn_desc_off: 4096,
+        wave_off: 8192,
         gather_off,
         rowmap_off,
         rw_off,
@@ -160,7 +160,7 @@ fn compute_phase_layout(cap: usize) -> PhaseLayout {
         let mut cur = 0usize;
         cur = align256(cur);
         let slab_arena_off = cur;
-        cur += MOE_WAVE_B * EXPERT_SLOT_BYTES;
+        cur += MOE_WAVE_B * INT6_SLAB_BYTES;
         cur = align256(cur);
         let a_compact_off = cur;
         cur += a_rows * HIDDEN * 2;

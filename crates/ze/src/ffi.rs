@@ -146,7 +146,15 @@ type FnAppendLaunch =
     unsafe extern "system" fn(Handle, Handle, *const GroupCount, Handle, u32, *mut Handle) -> Zr;
 type FnAppendCopy =
     unsafe extern "system" fn(Handle, Handle, Handle, usize, Handle, u32, *mut Handle) -> Zr;
-type FnAppendBarrier = unsafe extern "system" fn(Handle, Handle, u32, *mut Handle) -> Zr;
+type FnAppendMrb = unsafe extern "system" fn(
+    Handle,
+    u32,
+    *const usize,
+    *const Handle,
+    Handle,
+    u32,
+    *mut Handle,
+) -> Zr;
 type FnAppendFill = unsafe extern "system" fn(
     Handle,
     Handle,
@@ -199,7 +207,7 @@ pub struct ZeApi {
     pub list_reset: FnListReset,
     pub append_launch: FnAppendLaunch,
     pub append_copy: FnAppendCopy,
-    pub append_barrier: FnAppendBarrier,
+    pub append_mrb: FnAppendMrb,
     pub append_fill: FnAppendFill,
     pub mem_alloc_dev: FnAllocDev,
     pub mem_alloc_host: FnAllocHost,
@@ -257,7 +265,7 @@ impl ZeApi {
             list_reset: sym!(b"zeCommandListReset\0", FnListReset),
             append_launch: sym!(b"zeCommandListAppendLaunchKernel\0", FnAppendLaunch),
             append_copy: sym!(b"zeCommandListAppendMemoryCopy\0", FnAppendCopy),
-            append_barrier: sym!(b"zeCommandListAppendBarrier\0", FnAppendBarrier),
+            append_mrb: sym!(b"zeCommandListAppendMemoryRangesBarrier\0", FnAppendMrb),
             append_fill: sym!(b"zeCommandListAppendMemoryFill\0", FnAppendFill),
             mem_alloc_dev: sym!(b"zeMemAllocDevice\0", FnAllocDev),
             mem_alloc_host: sym!(b"zeMemAllocHost\0", FnAllocHost),

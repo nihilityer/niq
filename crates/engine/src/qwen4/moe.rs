@@ -17,155 +17,6 @@ fn i32_at(bytes: &mut [u8], byte_off: usize, val: i32) -> Result<(), EngineError
 }
 
 impl Qwen4Model {
-    fn shared_decode(&self, list: &ZeList, layer: usize) -> Result<(), EngineError> {
-        let moe = &self.weights.layers[layer].moe;
-        ops::gemv(
-            list,
-            &self.kt,
-            moe.s_gu.addr(),
-            self.ds.x.addr(),
-            self.ds.sgu.addr(),
-            2 * MOE_INTER,
-            HIDDEN,
-            1,
-        )?;
-        list.barrier()?;
-        self.kt.launch(
-            list,
-            "niq_swiglu",
-            u32::try_from(ceil_div(MOE_INTER, 64))
-                .map_err(|_| EngineError::new("swiglu grid 溢出"))?,
-            &[
-                KArg::Ptr(self.ds.sgu.addr()),
-                KArg::Ptr(self.ds.sh.addr()),
-                KArg::I32(to_i32(MOE_INTER)?),
-                KArg::I32(to_i32(MOE_INTER)?),
-            ],
-        )?;
-        list.barrier()?;
-        ops::gemv(
-            list,
-            &self.kt,
-            moe.s_down.addr(),
-            self.ds.sh.addr(),
-            self.ds.sout.addr(),
-            HIDDEN,
-            MOE_INTER,
-            1,
-        )
-        .map_err(EngineError::from)
-    }
-
-    pub(crate) fn moe_front_record(
-        &self,
-        list: &ZeList,
-        layer: usize,
-        h_rids_ptr: usize,
-        h_rw_ptr: usize,
-    ) -> Result<(), EngineError> {
-        let moe = &self.weights.layers[layer].moe;
-        list.barrier()?;
-        self.kt.launch(
-            list,
-            "moe_front_r1",
-            129,
-            &[
-                KArg::Ptr(moe.w_router.addr()),
-                KArg::Ptr(moe.w_sgate.addr()),
-                KArg::Ptr(self.ds.x.addr()),
-                KArg::Ptr(self.ds.router_scores.addr()),
-                KArg::Ptr(self.ds.sg.addr()),
-                KArg::Ptr(0),
-                KArg::I32(to_i32(HIDDEN)?),
-                KArg::I32(to_i32(N_EXPERTS)?),
-            ],
-        )?;
-        list.barrier()?;
-        self.kt.launch(
-            list,
-            "router_topk256",
-            1,
-            &[
-                KArg::Ptr(self.ds.router_scores.addr()),
-                KArg::Ptr(h_rids_ptr),
-                KArg::Ptr(h_rw_ptr),
-                KArg::I32(to_i32(TOP_K)?),
-                KArg::I32(1),
-                KArg::Ptr(self.ds.moe_ids.addr()),
-            ],
-        )?;
-        list.barrier().map_err(EngineError::from)
-    }
-
-    pub(crate) fn moe_routed_record(
-        &self,
-        list: &ZeList,
-        layer: usize,
-        h_rw_ptr: usize,
-    ) -> Result<(), EngineError> {
-        self.shared_decode(list, layer)?;
-        let descs_dev = self.ecache.descs_dev.addr();
-        let lmap = self.ecache.slot_map_addr() + layer * N_EXPERTS * 4;
-        let gu_qmap = self.estore.meta[layer].gu_qmap.addr();
-        let dn_qmap = self.estore.meta[layer].dn_qmap.addr();
-        list.barrier()?;
-        self.kt.launch(
-            list,
-            "moe_gu_routed",
-            u32::try_from(ceil_div(TOP_K * MOE_INTER, 32))
-                .map_err(|_| EngineError::new("moe gu grid 溢出"))?,
-            &[
-                KArg::Ptr(descs_dev),
-                KArg::Ptr(lmap),
-                KArg::Ptr(self.ds.moe_ids.addr()),
-                KArg::Ptr(gu_qmap),
-                KArg::Ptr(self.ds.x.addr()),
-                KArg::Ptr(self.ds.moe_h.addr()),
-                KArg::I32(1),
-                KArg::I32(to_i32(TOP_K)?),
-                KArg::I32(to_i32(HIDDEN)?),
-                KArg::I32(to_i32(MOE_INTER)?),
-            ],
-        )?;
-        list.barrier()?;
-        self.kt.launch(
-            list,
-            "moe_down_routed",
-            u32::try_from(ceil_div(TOP_K * (HIDDEN / 4), 32))
-                .map_err(|_| EngineError::new("moe dn grid 溢出"))?,
-            &[
-                KArg::Ptr(descs_dev),
-                KArg::Ptr(lmap),
-                KArg::Ptr(self.ds.moe_ids.addr()),
-                KArg::Ptr(dn_qmap),
-                KArg::Ptr(self.ds.moe_h.addr()),
-                KArg::Ptr(self.ds.down_acc.addr()),
-                KArg::I32(1),
-                KArg::I32(to_i32(TOP_K)?),
-                KArg::I32(to_i32(MOE_INTER)?),
-                KArg::I32(to_i32(HIDDEN)?),
-            ],
-        )?;
-        list.barrier()?;
-        self.kt.launch(
-            list,
-            "moe_accum",
-            8,
-            &[
-                KArg::Ptr(self.ds.down_acc.addr()),
-                KArg::Ptr(0),
-                KArg::Ptr(0),
-                KArg::Ptr(h_rw_ptr),
-                KArg::Ptr(self.ds.sout.addr()),
-                KArg::Ptr(self.ds.sg.addr()),
-                KArg::Ptr(self.ds.moe_y.addr()),
-                KArg::I32(to_i32(TOP_K)?),
-                KArg::I32(to_i32(HIDDEN)?),
-            ],
-        )?;
-        list.barrier().map_err(EngineError::from)
-    }
-
     fn shared_prefill(
         &self,
         list: &ZeList,
@@ -187,8 +38,7 @@ impl Qwen4Model {
         self.kt.launch(
             list,
             "niq_swiglu",
-            u32::try_from(ceil_div(count * MOE_INTER, 64))
-                .map_err(|_| EngineError::new("swiglu grid 溢出"))?,
+            to_u32(ceil_div(count * MOE_INTER, 64), "swiglu grid 溢出")?,
             &[
                 KArg::Ptr(self.ps.sgu.addr()),
                 KArg::Ptr(self.ps.sh.addr()),
@@ -242,14 +92,13 @@ impl Qwen4Model {
         let desc_addr = self
             .ps
             .plan_dev
-            .offset_addr(desc_off + b0 * std::mem::size_of::<NiqNf4UnpackSlot>());
+            .offset_addr(desc_off + b0 * std::mem::size_of::<ExpertSlotDesc>());
         let items = b_cnt * n * (k / 8);
         list.barrier()?;
         self.kt.launch(
             list,
-            "niq_dequant_nf4",
-            u32::try_from(ceil_div(items, 64))
-                .map_err(|_| EngineError::new("dequant grid 溢出"))?,
+            "niq_dequant_int6",
+            to_u32(ceil_div(items, 64), "dequant grid 溢出")?,
             &[
                 KArg::Ptr(desc_addr),
                 KArg::I32(to_i32(b_cnt)?),
@@ -282,7 +131,7 @@ impl Qwen4Model {
         self.kt.launch(
             &self.imm,
             "router_topk256",
-            u32::try_from(count).map_err(|_| EngineError::new("router topk grid 溢出"))?,
+            to_u32(count, "router topk grid 溢出")?,
             &[
                 KArg::Ptr(self.ps.router_scores.addr()),
                 KArg::Ptr(self.ps.rids_host.addr()),
@@ -325,47 +174,35 @@ impl Qwen4Model {
 
         let layout = moe_plan_layout(self.ps.cap);
         let num_waves = b_total.div_ceil(MOE_WAVE_B);
-
         let slab_arena_base = self.ps.slab_arena_addr();
+        let desc_sz = std::mem::size_of::<ExpertSlotDesc>();
+        let gu_s_off = u64::try_from(I6_GU_S_OFF).map_err(|_| EngineError::new("偏移转换失败"))?;
+        let dn_w_off = u64::try_from(I6_DN_W_OFF).map_err(|_| EngineError::new("偏移转换失败"))?;
+        let dn_s_off = u64::try_from(I6_DN_S_OFF).map_err(|_| EngineError::new("偏移转换失败"))?;
         {
             let plan = self.ps.plan_host.slice_mut::<u8>()?;
             for (b, &e) in active.iter().enumerate() {
                 let local_slot = b % MOE_WAVE_B;
                 let slab_base = match self.ecache.resident_slab_addr(layer, e) {
                     Some(addr) => addr,
-                    None => slab_arena_base + local_slot * EXPERT_SLOT_BYTES,
+                    None => slab_arena_base + local_slot * INT6_SLAB_BYTES,
                 };
-                let m = &self.estore.meta[layer];
-                let gu_desc = NiqNf4UnpackSlot {
-                    packed: u64::try_from(slab_base)
-                        .map_err(|_| EngineError::new("slab 地址转换失败"))?,
-                    codes: u64::try_from(slab_base + GU_CODES_OFF)
-                        .map_err(|_| EngineError::new("slab 地址转换失败"))?,
-                    nabs: u64::try_from(m.gu_nabs.offset_addr(e * 128 * 4))
-                        .map_err(|_| EngineError::new("nabs 地址转换失败"))?,
-                    qmap: u64::try_from(m.gu_qmap.addr())
-                        .map_err(|_| EngineError::new("qmap 地址转换失败"))?,
-                    offset: m.gu_off,
-                    pad: 0,
+                let base_u64 =
+                    u64::try_from(slab_base).map_err(|_| EngineError::new("slab 地址转换失败"))?;
+                let gu_desc = ExpertSlotDesc {
+                    packed: base_u64,
+                    scales: base_u64 + gu_s_off,
                 };
-                let dn_desc = NiqNf4UnpackSlot {
-                    packed: u64::try_from(slab_base + DN_PACKED_OFF)
-                        .map_err(|_| EngineError::new("slab 地址转换失败"))?,
-                    codes: u64::try_from(slab_base + DN_CODES_OFF)
-                        .map_err(|_| EngineError::new("slab 地址转换失败"))?,
-                    nabs: u64::try_from(m.dn_nabs.offset_addr(e * 64 * 4))
-                        .map_err(|_| EngineError::new("nabs 地址转换失败"))?,
-                    qmap: u64::try_from(m.dn_qmap.addr())
-                        .map_err(|_| EngineError::new("qmap 地址转换失败"))?,
-                    offset: m.dn_off,
-                    pad: 0,
+                let dn_desc = ExpertSlotDesc {
+                    packed: base_u64 + dn_w_off,
+                    scales: base_u64 + dn_s_off,
                 };
-                let gu_off = layout.gu_desc_off + b * 40;
-                let dn_off = layout.dn_desc_off + b * 40;
-                plan.get_mut(gu_off..gu_off + 40)
+                let gu_off = layout.gu_desc_off + b * desc_sz;
+                let dn_off = layout.dn_desc_off + b * desc_sz;
+                plan.get_mut(gu_off..gu_off + desc_sz)
                     .ok_or_else(|| EngineError::new("GU desc 越界"))?
                     .copy_from_slice(bytemuck::bytes_of(&gu_desc));
-                plan.get_mut(dn_off..dn_off + 40)
+                plan.get_mut(dn_off..dn_off + desc_sz)
                     .ok_or_else(|| EngineError::new("DN desc 越界"))?
                     .copy_from_slice(bytemuck::bytes_of(&dn_desc));
             }
@@ -379,7 +216,6 @@ impl Qwen4Model {
                     i32_at(plan, layout.wave_off + w * 1024 + j * 4, rel)?;
                 }
             }
-
             let (_, tail) = plan.split_at_mut(layout.gather_off);
             let (gather_b, tail2) = tail.split_at_mut(layout.rowmap_off - layout.gather_off);
             let (rowmap_b, rw_b) = tail2.split_at_mut(layout.rw_off - layout.rowmap_off);
@@ -412,8 +248,7 @@ impl Qwen4Model {
         self.kt.launch(
             &self.imm,
             "niq_gather_bf16",
-            u32::try_from(ceil_div(total_rows * HIDDEN, 64))
-                .map_err(|_| EngineError::new("gather grid 溢出"))?,
+            to_u32(ceil_div(total_rows * HIDDEN, 64), "gather grid 溢出")?,
             &[
                 KArg::Ptr(self.ps.x.addr()),
                 KArg::Ptr(self.ps.plan_dev.offset_addr(layout.gather_off)),
@@ -434,9 +269,9 @@ impl Qwen4Model {
                 let e = active[b0 + j];
                 if self.ecache.resident_slab_addr(layer, e).is_none() {
                     self.imm.copy(
-                        self.ps.slab_arena_offset(j * EXPERT_SLOT_BYTES),
-                        self.estore.host_slabs[layer].offset_addr(e * EXPERT_SLOT_BYTES),
-                        EXPERT_SLOT_BYTES,
+                        self.ps.slab_arena_offset(j * INT6_SLAB_BYTES),
+                        self.estore.slab_host_addr(layer, e)?,
+                        INT6_SLAB_BYTES,
                     )?;
                 }
             }

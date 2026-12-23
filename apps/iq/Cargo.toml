@@ -12,7 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 nihility-iq-engine.workspace = true
-nihility-iq-gguf.workspace = true
 nihility-iq-ze.workspace = true
 
 axum.workspace = true

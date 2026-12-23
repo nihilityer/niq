@@ -2,6 +2,7 @@
 
 use crate::config::ModelConfig;
 use crate::error::EngineError;
+use crate::st::StStore;
 use nihility_iq_kernels::qwen4::KernelTable;
 use nihility_iq_ze::ZeContext;
 
@@ -9,7 +10,7 @@ use super::experts::ExpertStore;
 use super::ple::PleStore;
 use super::scratch::{DScratch, PScratch};
 use super::types::*;
-use super::weights::{Uploader, find_weights_dir, layer_prefix, load_weights};
+use super::weights::{Uploader, layer_prefix, load_weights};
 use super::{QsaKv, Qwen4Model, SessionCheckpoint};
 
 fn expert_slots_per_layer(gb: f64) -> usize {
@@ -19,7 +20,7 @@ fn expert_slots_per_layer(gb: f64) -> usize {
         reason = "显存预算浮点换算槽数"
     )]
     let bytes = (gb.max(1.0) * 1_000_000_000.0).min(11_000_000_000.0) as u64;
-    let total = usize::try_from(bytes / u64::try_from(EXPERT_SLOT_BYTES).unwrap_or(1_622_016))
+    let total = usize::try_from(bytes / u64::try_from(INT6_SLAB_BYTES).unwrap_or(2_457_600))
         .unwrap_or(3000);
     (total / N_LAYERS).clamp(24, 120)
 }
@@ -54,20 +55,15 @@ impl Qwen4Model {
         let kt = KernelTable::load(&ctx)?;
         let queue = ctx.create_queue(ctx.compute_ordinal())?;
         let imm = ctx.create_list(&queue)?;
-        let weights_dir = find_weights_dir(model_path)?;
-        let weights = load_weights(&ctx, &weights_dir)?;
-        let estore = ExpertStore::open_or_build(&weights_dir, &ctx, &mut up)?;
-        let ple_prefix = layer_prefix(1) + "ple.ple_embedding.";
-        let mult = weights
-            .df
-            .bf16_i64(&(ple_prefix.clone() + "layer_multipliers"))?;
-        let offsets = weights
-            .df
-            .bf16_i64(&(ple_prefix.clone() + "ngram_heads_offsets"))?;
-        let vocab_sizes = weights
-            .df
-            .bf16_i64(&(ple_prefix + "ngram_heads_vocab_sizes"))?;
-        let ple = PleStore::open(&weights_dir, &mult, &offsets, &vocab_sizes, 248044)?;
+        let st = StStore::open(model_path)?;
+        let ple_layer = cfg.ple_layer.unwrap_or(1);
+        let weights = load_weights(&ctx, &st, ple_layer)?;
+        let estore = ExpertStore::open(&st, &ctx)?;
+        let ple_prefix = layer_prefix(ple_layer) + "ple.ple_embedding.";
+        let mult = st.bf16_i64(&(ple_prefix.clone() + "layer_multipliers"))?;
+        let offsets = st.bf16_i64(&(ple_prefix.clone() + "ngram_heads_offsets"))?;
+        let vocab_sizes = st.bf16_i64(&(ple_prefix.clone() + "ngram_heads_vocab_sizes"))?;
+        let ple = PleStore::open(&st, &ple_prefix, &mult, &offsets, &vocab_sizes, 248044)?;
 
         let kv_stride = ceil_div(max_ctx.max(256), 256) * 256;
         let qsa_count = cfg.n_layer / 4;
@@ -97,7 +93,7 @@ impl Qwen4Model {
                 "基础权重与 KV 显存 {used_base} 超出安全预算 {budget_total}"
             )));
         }
-        let budget_slots = (budget_total - used_base) / (N_LAYERS * EXPERT_SLOT_BYTES);
+        let budget_slots = (budget_total - used_base) / (N_LAYERS * INT6_SLAB_BYTES);
         if budget_slots < 16 {
             return Err(EngineError::new("可用显存不足以分配专家缓存槽"));
         }

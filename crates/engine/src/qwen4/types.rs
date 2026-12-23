@@ -37,14 +37,15 @@ pub const PART_STRIDE: usize = 272;
 
 pub const VOCAB: usize = 248320;
 
-pub const GU_PACKED_SZ: usize = 1_048_576;
-pub const GU_CODES_OFF: usize = GU_PACKED_SZ;
-pub const GU_CODES_SZ: usize = 32_768;
-pub const DN_PACKED_OFF: usize = 1_081_344;
-pub const DN_PACKED_SZ: usize = 524_288;
-pub const DN_CODES_OFF: usize = 1_605_632;
-pub const DN_CODES_SZ: usize = 16_384;
-pub const EXPERT_SLOT_BYTES: usize = 1_622_016;
+pub const I6_GU_W_BYTES: usize = 1024 * 2048 * 3 / 4;
+pub const I6_GU_S_BYTES: usize = 1024 * 32 * 2;
+pub const I6_DN_W_BYTES: usize = 2048 * 512 * 3 / 4;
+pub const I6_DN_S_BYTES: usize = 2048 * 8 * 2;
+pub const I6_GU_S_OFF: usize = I6_GU_W_BYTES;
+pub const I6_DN_W_OFF: usize = I6_GU_S_OFF + I6_GU_S_BYTES;
+pub const I6_DN_S_OFF: usize = I6_DN_W_OFF + I6_DN_W_BYTES;
+pub const INT6_SLAB_BYTES: usize = I6_DN_S_OFF + I6_DN_S_BYTES;
+pub const PLE_INT8_ROW_BYTES: usize = 130;
 
 pub const GEMMA_EPS: f32 = 1e-6;
 
@@ -64,40 +65,25 @@ pub struct GraphControl {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct MoeNestedScaleDesc {
-    pub codes: u64,
-    pub nested_absmax: u64,
-    pub nested_quant_map: u64,
-    pub offset: f32,
-    pub blocksize: i32,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct MoeNf4NestedSlotDesc {
-    pub gate_up_packed: u64,
-    pub gate_up_absmax: u64,
-    pub down_packed: u64,
-    pub down_absmax: u64,
-    pub gate_up_nested: MoeNestedScaleDesc,
-    pub down_nested: MoeNestedScaleDesc,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct NiqNf4UnpackSlot {
+pub struct ExpertSlotDesc {
     pub packed: u64,
-    pub codes: u64,
-    pub nabs: u64,
-    pub qmap: u64,
-    pub offset: f32,
-    pub pad: i32,
+    pub scales: u64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ExpertMoeSlotDesc {
+    pub gu_packed: u64,
+    pub gu_scales: u64,
+    pub dn_packed: u64,
+    pub dn_scales: u64,
 }
 
 const _: () = assert!(std::mem::size_of::<GraphControl>() == 64);
-const _: () = assert!(std::mem::size_of::<MoeNestedScaleDesc>() == 32);
-const _: () = assert!(std::mem::size_of::<MoeNf4NestedSlotDesc>() == 96);
-const _: () = assert!(std::mem::size_of::<NiqNf4UnpackSlot>() == 40);
+const _: () = assert!(std::mem::size_of::<ExpertSlotDesc>() == 16);
+const _: () = assert!(std::mem::size_of::<ExpertMoeSlotDesc>() == 32);
+const _: () = assert!(INT6_SLAB_BYTES == 2_457_600);
+const _: () = assert!(PLE_INT8_ROW_BYTES == 130);
 
 #[must_use]
 pub const fn is_qsa_layer(layer: usize) -> bool {
@@ -106,6 +92,10 @@ pub const fn is_qsa_layer(layer: usize) -> bool {
 
 pub fn to_i32(v: usize) -> Result<i32, crate::error::EngineError> {
     i32::try_from(v).map_err(|_| crate::error::EngineError::new(format!("值 {v} 超出 i32 范围")))
+}
+
+pub fn to_u32(v: usize, what: &str) -> Result<u32, crate::error::EngineError> {
+    u32::try_from(v).map_err(|_| crate::error::EngineError::new(format!("{what} 超出 u32 范围")))
 }
 
 #[must_use]

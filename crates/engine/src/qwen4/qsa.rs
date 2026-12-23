@@ -292,7 +292,7 @@ impl Qwen4Model {
                 KArg::I32(to_i32(start_pos)?),
                 KArg::I32(to_i32(count)?),
                 KArg::I32(to_i32(SCORE_STRIDE)?),
-                KArg::I32(to_i32(BLOCK_TOPK)?),
+                KArg::I32(to_i32(BLOCK_TOPK + 4)?),
                 KArg::I32(to_i32(self.block_topk)?),
             ],
         )?;

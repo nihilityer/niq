@@ -7,19 +7,17 @@ use crate::qwen4::Qwen4Model;
 use crate::qwen4::SessionCheckpoint;
 use crate::sampler::{SampleParams, Sampler};
 use crate::tokenizer::{StreamDecoder, Tokenizer};
-use nihility_iq_gguf::format::ModelGguf;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Instant;
 
 /// 引擎配置。
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
-    /// 模型首分片路径
+    /// 原生模型目录路径
     pub model_path: PathBuf,
     /// 最大上下文长度
     pub max_ctx: usize,
-    /// 显存专家缓存预算（GB，0 表示纯 CPU 专家）
+    /// 显存专家缓存预算上限（GB）
     pub expert_cache_gb: f64,
     /// 默认采样参数
     pub sample: SampleParams,
@@ -92,11 +90,10 @@ impl Engine {
     /// 加载模型并初始化引擎。
     ///
     /// # Errors
-    /// GGUF 缺失、GPU 初始化或权重加载失败时返回错误。
+    /// 模型目录缺少配置或分词器文件、GPU 初始化或权重加载失败时返回错误。
     pub fn load(cfg: &EngineConfig) -> Result<Self, EngineError> {
-        let gguf = Arc::new(ModelGguf::open(&cfg.model_path).map_err(EngineError::from)?);
-        let mcfg = ModelConfig::from_gguf(&gguf)?;
-        let tok = Tokenizer::from_gguf(&gguf)?;
+        let mcfg = ModelConfig::from_dir(&cfg.model_path)?;
+        let tok = Tokenizer::from_hf_dir(&cfg.model_path)?;
         let think_start = tok.special_id("<think>")?;
         let think_end = tok.special_id("</think>")?;
         let eos_primary = tok.eos_id;

@@ -1,20 +1,21 @@
-//! PLE NF4 嵌入表随机行读取与哈希（pread 精确读，避免 readahead 放大）。
+//! PLE 行级 INT8 嵌入表随机行读取与哈希（每行单次 130B `pread`）。
 
 use crate::error::EngineError;
+use crate::st::StStore;
 use half::bf16;
 use nihility_iq_ze::read_at_exact;
 use std::fs::File;
-use std::path::Path;
+use std::sync::Arc;
+
+use super::types::PLE_INT8_ROW_BYTES;
 
 const NUM_SHARDS: usize = 128;
 const NUM_HEADS: usize = 16;
 const HEAD_DIM: usize = 128;
-const ROW_PACKED: usize = HEAD_DIM / 2;
 
 pub struct PleShard {
-    w: File,
-    abs: File,
-    qmap: [f32; 16],
+    file: Arc<File>,
+    offset: u64,
     rows: u64,
 }
 
@@ -38,39 +39,28 @@ pub struct PleStore {
 
 impl PleStore {
     pub fn open(
-        dir: &Path,
+        st: &StStore,
+        ple_prefix: &str,
         multipliers: &[i64],
         offsets: &[i64],
         vocab_sizes: &[i64],
         eos: i64,
     ) -> Result<Self, EngineError> {
-        let pdir = dir.join("ple_nf4");
         let mut shards = Vec::with_capacity(NUM_SHARDS);
         for s in 0..NUM_SHARDS {
-            let wp = pdir.join(format!("shard_{s}.weight"));
-            let ap = pdir.join(format!("shard_{s}.absmax"));
-            let wf = File::open(&wp)?;
-            let af = File::open(&ap)?;
-            let w = wf;
-            let abs = af;
-            let qraw = std::fs::read(pdir.join(format!("shard_{s}.quant_map")))?;
-            if qraw.len() != 64 {
-                return Err(EngineError::new("PLE quant_map 大小异常"));
+            let name = format!("{ple_prefix}ngram_embedding.shard_{s}.int8");
+            let t = st.tensor(&name)?;
+            if t.dtype != "U8" || t.shape.len() != 2 || t.shape[1] != PLE_INT8_ROW_BYTES {
+                return Err(EngineError::new(format!(
+                    "PLE INT8 张量 {name} 形状或类型异常"
+                )));
             }
-            let mut qmap = [0f32; 16];
-            for (i, c) in qraw.as_chunks::<4>().0.iter().enumerate() {
-                if let Some(dst) = qmap.get_mut(i) {
-                    *dst = f32::from_le_bytes(*c);
-                }
-            }
-            let wsize = w.metadata()?.len();
-            let row_packed_u64 =
-                u64::try_from(ROW_PACKED).map_err(|_| EngineError::new("行宽转换溢出"))?;
-            if !wsize.is_multiple_of(row_packed_u64) {
-                return Err(EngineError::new("PLE 分片行宽不整除"));
-            }
-            let rows = wsize / row_packed_u64;
-            shards.push(PleShard { w, abs, qmap, rows });
+            let rows = u64::try_from(t.shape[0]).map_err(|_| EngineError::new("PLE 行数溢出"))?;
+            shards.push(PleShard {
+                file: t.file.clone(),
+                offset: t.offset,
+                rows,
+            });
         }
         if multipliers.len() != 3 || offsets.len() != 16 || vocab_sizes.len() != 16 {
             return Err(EngineError::new("PLE 哈希元数据维度异常"));
@@ -140,32 +130,23 @@ impl PleStore {
         if row_in_shard >= shard.rows {
             return Err(EngineError::new("PLE 行号超出分片行数"));
         }
-        let w_off = usize::try_from(row_in_shard)
-            .map_err(|_| EngineError::new("PLE 行号转换溢出"))?
-            .checked_mul(ROW_PACKED)
+        let row_w_u64 =
+            u64::try_from(PLE_INT8_ROW_BYTES).map_err(|_| EngineError::new("行宽溢出"))?;
+        let row_off = row_in_shard
+            .checked_mul(row_w_u64)
             .ok_or_else(|| EngineError::new("PLE 行偏移溢出"))?;
-        let a_off = w_off / ROW_PACKED * 16;
-        let mut packed = [0u8; ROW_PACKED];
-        let mut scales = [0f32; 4];
-        read_at_exact(
-            &shard.w,
-            &mut packed,
-            u64::try_from(w_off).map_err(|_| EngineError::new("偏移转换溢出"))?,
-        )?;
-        read_at_exact(
-            &shard.abs,
-            bytemuck::cast_slice_mut(&mut scales),
-            u64::try_from(a_off).map_err(|_| EngineError::new("偏移转换溢出"))?,
-        )?;
-        for (b, byte) in packed.iter().enumerate() {
-            let hi = usize::from((byte >> 4) & 0x0F);
-            let lo = usize::from(byte & 0x0F);
-            let e0 = 2 * b;
-            let scale = scales[e0 / 32];
-            out_le[e0 * 2..e0 * 2 + 2]
-                .copy_from_slice(&bf16::from_f32(shard.qmap[hi] * scale).to_le_bytes());
-            out_le[e0 * 2 + 2..e0 * 2 + 4]
-                .copy_from_slice(&bf16::from_f32(shard.qmap[lo] * scale).to_le_bytes());
+        let abs_off = shard
+            .offset
+            .checked_add(row_off)
+            .ok_or_else(|| EngineError::new("PLE 绝对偏移溢出"))?;
+        let mut raw = [0u8; PLE_INT8_ROW_BYTES];
+        read_at_exact(&shard.file, &mut raw, abs_off)?;
+        let scale = bf16::from_le_bytes([raw[HEAD_DIM], raw[HEAD_DIM + 1]]).to_f32();
+        for (b, byte) in raw[..HEAD_DIM].iter().enumerate() {
+            let q = f32::from(i8::from_le_bytes([*byte]));
+            let dst = bf16::from_f32(q * scale).to_le_bytes();
+            let o = b * 2;
+            out_le[o..o + 2].copy_from_slice(&dst);
         }
         Ok(())
     }
@@ -213,8 +194,8 @@ impl PleStore {
                 .enumerate()
             {
                 let t_base = start_pos + ti * per_thread;
-                let local_segs = &seg_starts
-                    [ti * per_thread..(ti * per_thread + chunk.len() / row_bytes).min(count)];
+                let cnt = chunk.len() / row_bytes;
+                let local_segs = &seg_starts[ti * per_thread..ti * per_thread + cnt];
                 handles.push(s.spawn(move || -> Result<(), EngineError> {
                     for (off_t, (out_tok, &seg_start)) in chunk
                         .chunks_exact_mut(row_bytes)

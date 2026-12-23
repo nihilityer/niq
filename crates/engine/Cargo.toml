@@ -7,14 +7,12 @@ license.workspace = true
 readme.workspace = true
 
 [dependencies]
-nihility-iq-gguf.workspace = true
 nihility-iq-ze.workspace = true
 nihility-iq-kernels.workspace = true
 
 bytemuck.workspace = true
 fancy-regex.workspace = true
 half.workspace = true
-memmap2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

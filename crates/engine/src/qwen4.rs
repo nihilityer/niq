@@ -14,6 +14,7 @@ mod hot_experts;
 mod layer;
 mod model;
 mod moe;
+mod moe_routed;
 mod ple;
 mod ple_fwd;
 mod qsa;

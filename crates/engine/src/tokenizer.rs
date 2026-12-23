@@ -2,8 +2,9 @@
 
 use crate::error::EngineError;
 use fancy_regex::Regex;
-use nihility_iq_gguf::format::{ModelGguf, Value};
+use serde::Deserialize;
 use std::collections::HashMap;
+use std::path::Path;
 
 const PRE_PATTERN: &str = r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
@@ -54,46 +55,97 @@ fn byte_unicode_table() -> Result<([char; 256], HashMap<char, u8>), EngineError>
     Ok((table, reverse))
 }
 
-fn str_array<'a>(gguf: &'a ModelGguf, key: &str) -> Result<Vec<&'a str>, EngineError> {
-    let arr = gguf
-        .meta(key)
-        .and_then(Value::as_array)
-        .ok_or_else(|| EngineError::new(format!("缺少字符串数组元数据 {key}")))?;
-    let mut out = Vec::with_capacity(arr.len());
-    for v in arr {
-        let s = v
-            .as_str()
-            .ok_or_else(|| EngineError::new(format!("元数据 {key} 含非字符串项")))?;
-        out.push(s);
-    }
-    Ok(out)
+#[derive(Debug, Deserialize)]
+struct HfTokenizerFile {
+    model: HfBpeModel,
+    #[serde(default)]
+    added_tokens: Vec<HfAddedToken>,
 }
 
-fn u32_array(gguf: &ModelGguf, key: &str) -> Result<Vec<u32>, EngineError> {
-    let arr = gguf
-        .meta(key)
-        .and_then(Value::as_array)
-        .ok_or_else(|| EngineError::new(format!("缺少整数数组元数据 {key}")))?;
-    let mut out = Vec::with_capacity(arr.len());
-    for v in arr {
-        out.push(v.as_u32().ok_or_else(|| EngineError::new("数组项非 u32"))?);
+#[derive(Debug, Deserialize)]
+struct HfBpeModel {
+    vocab: HashMap<String, u32>,
+    merges: Vec<HfMergeItem>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum HfMergeItem {
+    Text(String),
+    Pair(Vec<String>),
+}
+
+#[derive(Debug, Deserialize)]
+struct HfAddedToken {
+    id: u32,
+    content: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct HfTokenConfig {
+    #[serde(default)]
+    eos_token: Option<HfTokenValue>,
+    #[serde(default)]
+    pad_token: Option<HfTokenValue>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum HfTokenValue {
+    Str(String),
+    Obj { content: String },
+}
+
+impl HfTokenValue {
+    const fn as_str(&self) -> &str {
+        match self {
+            Self::Str(s) => s.as_str(),
+            Self::Obj { content } => content.as_str(),
+        }
     }
-    Ok(out)
 }
 
 impl Tokenizer {
-    /// 从 GGUF 元数据构建。
+    /// 从标准 `HuggingFace` `tokenizer.json` 与 `tokenizer_config.json` 构建。
     ///
     /// # Errors
-    /// 词表缺失、字节回退不全或正则编译失败时返回错误。
-    pub fn from_gguf(gguf: &ModelGguf) -> Result<Self, EngineError> {
-        let raw_tokens = str_array(gguf, "tokenizer.ggml.tokens")?;
-        let token_types = u32_array(gguf, "tokenizer.ggml.token_type")?;
-        if raw_tokens.len() != token_types.len() {
-            return Err(EngineError::new("tokens 与 token_type 长度不一致"));
+    /// 文件缺失、JSON 非法、字节回退不全或特殊 token 缺失时返回错误。
+    pub fn from_hf_dir(dir: &Path) -> Result<Self, EngineError> {
+        let tj: HfTokenizerFile =
+            serde_json::from_slice(&std::fs::read(dir.join("tokenizer.json"))?)?;
+        let tc: HfTokenConfig =
+            serde_json::from_slice(&std::fs::read(dir.join("tokenizer_config.json"))?)?;
+
+        let mut max_id = tj.model.vocab.values().copied().max().unwrap_or(0);
+        for at in &tj.added_tokens {
+            max_id = max_id.max(at.id);
         }
-        let vocab: Vec<String> = raw_tokens.iter().map(|s| (*s).to_owned()).collect();
-        let mut normal_ids = HashMap::with_capacity(vocab.len());
+        let cap = max_id
+            .checked_add(1)
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or_else(|| EngineError::new("词表大小溢出"))?;
+        let mut vocab = vec![String::new(); cap];
+        let mut token_types = vec![3u32; cap];
+        for (s, &id) in &tj.model.vocab {
+            let idx = usize::try_from(id).map_err(|_| EngineError::new("词表 id 溢出"))?;
+            if let Some(dst) = vocab.get_mut(idx) {
+                *dst = s.clone();
+            }
+            if let Some(t) = token_types.get_mut(idx) {
+                *t = 1;
+            }
+        }
+        for at in &tj.added_tokens {
+            let idx = usize::try_from(at.id).map_err(|_| EngineError::new("特殊 token id 溢出"))?;
+            if let Some(dst) = vocab.get_mut(idx) {
+                *dst = at.content.clone();
+            }
+            if let Some(t) = token_types.get_mut(idx) {
+                *t = 3;
+            }
+        }
+
+        let mut normal_ids = HashMap::with_capacity(cap);
         for (i, t) in vocab.iter().enumerate() {
             if token_types[i] == 1 {
                 let id = u32::try_from(i).map_err(|_| EngineError::new("词表过大"))?;
@@ -111,11 +163,21 @@ impl Tokenizer {
                 .ok_or_else(|| EngineError::new(format!("缺少字节回退 token: 字节 {b}")))?;
         }
 
-        let merge_strs = str_array(gguf, "tokenizer.ggml.merges")?;
-        let mut merge_table = HashMap::with_capacity(merge_strs.len());
-        for (rank, line) in merge_strs.iter().enumerate() {
-            let Some((a, b)) = line.split_once(' ') else {
-                continue;
+        let mut merge_table = HashMap::with_capacity(tj.model.merges.len());
+        for (rank, item) in tj.model.merges.iter().enumerate() {
+            let (a, b) = match item {
+                HfMergeItem::Text(line) => {
+                    let Some((a, b)) = line.split_once(' ') else {
+                        continue;
+                    };
+                    (a, b)
+                }
+                HfMergeItem::Pair(v) => {
+                    if v.len() != 2 {
+                        continue;
+                    }
+                    (v[0].as_str(), v[1].as_str())
+                }
             };
             let (Some(&ia), Some(&ib)) = (normal_ids.get(a), normal_ids.get(b)) else {
                 continue;
@@ -128,12 +190,26 @@ impl Tokenizer {
             merge_table.insert((ia, ib), (rank_u32, ic));
         }
 
-        let eos_id = gguf
-            .meta_u32("tokenizer.ggml.eos_token_id")
-            .ok_or_else(|| EngineError::new("缺少 eos_token_id 元数据"))?;
-        let pad_id = gguf
-            .meta_u32("tokenizer.ggml.padding_token_id")
-            .unwrap_or(248044);
+        let find_token = |s: &str| -> Result<u32, EngineError> {
+            let pos = vocab
+                .iter()
+                .position(|t| t == s)
+                .ok_or_else(|| EngineError::new(format!("词表中未找到 token {s}")))?;
+            u32::try_from(pos).map_err(|_| EngineError::new("token 索引转换失败"))
+        };
+        let eos_t = tc
+            .eos_token
+            .as_ref()
+            .map(HfTokenValue::as_str)
+            .unwrap_or("<|im_end|>");
+        let pad_t = tc
+            .pad_token
+            .as_ref()
+            .map(HfTokenValue::as_str)
+            .unwrap_or("<|endoftext|>");
+        let eos_id = find_token(eos_t)?;
+        let pad_id = find_token(pad_t)?;
+
         let regex = Regex::new(PRE_PATTERN)
             .map_err(|e| EngineError::with_source("预分词正则编译失败", e))?;
 

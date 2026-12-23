@@ -1,6 +1,7 @@
 //! 层间调度、prefill 与 decode 顶层入口。
 
 use crate::error::EngineError;
+use nihility_iq_ze::read_at_exact;
 use std::time::Instant;
 
 use super::hc::HcBufs;
@@ -33,26 +34,39 @@ impl Qwen4Model {
         }
     }
 
-    fn embed_row_bytes(&self, token: u32) -> Result<&[u8], EngineError> {
-        let raw = self
-            .weights
-            .df
-            .bytes("model.language_model.embed_tokens.weight")?;
+    fn read_embed_row(&self, token: u32, out: &mut [u8]) -> Result<(), EngineError> {
         let row_bytes = HIDDEN * 2;
-        let start = usize::try_from(token)
-            .map_err(|_| EngineError::new("token ID 溢出"))?
-            .checked_mul(row_bytes)
+        if out.len() != row_bytes {
+            return Err(EngineError::new("嵌入行缓冲长度错误"));
+        }
+        let rel_u64 = u64::from(token)
+            .checked_mul(u64::try_from(row_bytes).map_err(|_| EngineError::new("行宽溢出"))?)
             .ok_or_else(|| EngineError::new("嵌入偏移溢出"))?;
-        raw.get(start..start + row_bytes)
-            .ok_or_else(|| EngineError::new("token ID 超出嵌入表"))
+        let size_u64 =
+            u64::try_from(self.weights.embed.size).map_err(|_| EngineError::new("嵌入大小溢出"))?;
+        if rel_u64
+            .checked_add(u64::try_from(row_bytes).map_err(|_| EngineError::new("行宽溢出"))?)
+            .is_none_or(|end| end > size_u64)
+        {
+            return Err(EngineError::new("token ID 超出嵌入表"));
+        }
+        let abs = self
+            .weights
+            .embed
+            .offset
+            .checked_add(rel_u64)
+            .ok_or_else(|| EngineError::new("嵌入绝对偏移溢出"))?;
+        read_at_exact(&self.weights.embed.file, out, abs)?;
+        Ok(())
     }
 
     fn fill_broadcast_h_prefill(&mut self, tokens: &[u32]) -> Result<(), EngineError> {
         let mut bytes = Vec::with_capacity(tokens.len() * HC_WIDTH * 2);
+        let mut row = [0u8; HIDDEN * 2];
         for &t in tokens {
-            let row = self.embed_row_bytes(t)?;
+            self.read_embed_row(t, &mut row)?;
             for _ in 0..HC_GROUPS {
-                bytes.extend_from_slice(row);
+                bytes.extend_from_slice(&row);
             }
         }
         self.up.upload_to(&self.ps.h, &bytes)
@@ -219,9 +233,10 @@ impl Qwen4Model {
         }
         self.write_ctrl(pos)?;
         self.history.push(token);
-        let row = self.embed_row_bytes(token)?;
+        let mut row = [0u8; HIDDEN * 2];
+        self.read_embed_row(token, &mut row)?;
         for g in 0..HC_GROUPS {
-            self.h_embed.write_at_bytes(g * HIDDEN * 2, row)?;
+            self.h_embed.write_at_bytes(g * HIDDEN * 2, &row)?;
         }
         {
             let stage = self.ps.ple_stage.slice_mut::<u8>()?;
@@ -260,7 +275,6 @@ impl Qwen4Model {
                     &self.estore,
                     &dg.stage_cls[l],
                     &dg.slots_ev[l],
-                    &dg.copy_queue,
                 )?
             };
             total_hits += hits;

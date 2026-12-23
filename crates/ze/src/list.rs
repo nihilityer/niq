@@ -136,7 +136,7 @@ impl ZeList {
         Ok(())
     }
 
-    /// 插入执行屏障。
+    /// 插入全局内存屏障。
     ///
     /// # Errors
     /// 插入失败时返回错误。
@@ -147,13 +147,16 @@ impl ZeList {
         self.barrier_dirty.set(false);
         unsafe {
             check(
-                (self.inner.api.append_barrier)(
+                (self.inner.api.append_mrb)(
                     self.handle,
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
                     std::ptr::null_mut(),
                     0,
                     std::ptr::null_mut(),
                 ),
-                "zeCommandListAppendBarrier",
+                "zeCommandListAppendMemoryRangesBarrier",
             )
         }
     }

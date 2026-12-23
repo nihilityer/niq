@@ -358,5 +358,21 @@ int main(int argc, char** argv) {
     if (!dump_fn) { std::fprintf(stderr, "l0_capture_dump not found\n"); return 2; }
     const int nk = dump_fn(out_dir);
     std::printf("capture done kernels=%d\n", nk);
-    return 0;
+        {
+        NiqInt6MoeDesc* md = static_cast<NiqInt6MoeDesc*>(ar.alloc(sizeof(NiqInt6MoeDesc) * 64));
+        int* map_p = i32(256);
+        int* ids_p = i32(8);
+        bf16_t* xp = bf(2048);
+        bf16_t* hp = bf(8 * 512);
+        float* da = f32(8 * 2048);
+        NiqInt6Slot* sd = static_cast<NiqInt6Slot*>(ar.alloc(sizeof(NiqInt6Slot) * 8));
+        q->parallel_for(sycl::nd_range<1>(sycl::range<1>(64 * 64), sycl::range<1>(64)),
+                        NiqDequantInt6{sd, 4, 1024, 2048, bf(4 * 1024 * 2048)});
+        q->parallel_for(sycl::nd_range<1>(sycl::range<1>((8 * 512 / 4) * 64), sycl::range<1>(64)),
+                        NiqMoeGuInt6{md, map_p, ids_p, xp, hp, 8, 512, 2048});
+        q->parallel_for(sycl::nd_range<1>(sycl::range<1>((8 * 2048 / 4) * 64), sycl::range<1>(64)),
+                        NiqMoeDownInt6{md, map_p, ids_p, hp, da, 8, 2048, 512});
+    }
+
+return 0;
 }

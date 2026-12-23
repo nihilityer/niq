@@ -1,7 +1,5 @@
 //! 引擎错误类型。
 
-use nihility_iq_gguf::GgufError;
-
 /// 推理引擎错误。
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
@@ -33,12 +31,6 @@ impl EngineError {
             message: message.into(),
             source: Some(Box::new(source)),
         }
-    }
-}
-
-impl From<GgufError> for EngineError {
-    fn from(value: GgufError) -> Self {
-        Self::with_source("GGUF 错误", value)
     }
 }
 

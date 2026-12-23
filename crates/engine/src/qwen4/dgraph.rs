@@ -1,7 +1,7 @@
 //! Decode 预录闭合命令列表与事件驱动专家槽位流水线。
 
 use crate::error::EngineError;
-use nihility_iq_ze::{DevBuf, HostBuf, KArg, ZeEvent, ZeEventPool, ZeList, ZeQueue};
+use nihility_iq_ze::{DevBuf, HostBuf, KArg, ZeEvent, ZeEventPool, ZeList};
 
 use super::Qwen4Model;
 use super::hc::HcBufs;
@@ -22,7 +22,6 @@ pub struct DecodeGraph {
     pub slots_ev: Vec<ZeEvent>,
     pub head_ev: ZeEvent,
     _ev_pool: ZeEventPool,
-    pub copy_queue: std::rc::Rc<ZeQueue>,
     ple_layer: usize,
 }
 
@@ -34,7 +33,6 @@ impl DecodeGraph {
     pub fn build(model: &Qwen4Model) -> Result<Self, EngineError> {
         let n_layers = model.cfg.n_layer;
         let ctx = &model.ctx;
-        let copy_queue = ctx.create_queue(ctx.copy_ordinal())?;
 
         let n_ev = u32::try_from(2 * n_layers + 1).map_err(|_| EngineError::new("事件数溢出"))?;
         let ev_pool = ZeEventPool::new_host_visible(ctx, n_ev)?;
@@ -200,7 +198,7 @@ impl DecodeGraph {
 
         let mut stage_cls = Vec::with_capacity(n_layers);
         for _ in 0..n_layers {
-            let cl = ctx.create_list(&copy_queue)?;
+            let cl = ctx.create_list(&model.ecache.copy_queue)?;
             cl.close()?;
             stage_cls.push(cl);
         }
@@ -220,7 +218,6 @@ impl DecodeGraph {
             slots_ev,
             head_ev,
             _ev_pool: ev_pool,
-            copy_queue,
             ple_layer,
         })
     }

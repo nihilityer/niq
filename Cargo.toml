@@ -13,7 +13,6 @@ license = "MIT"
 readme = "README.md"
 
 [workspace.dependencies]
-nihility-iq-gguf = { path = "crates/gguf" }
 nihility-iq-engine = { path = "crates/engine" }
 nihility-iq-ze = { path = "crates/ze" }
 nihility-iq-kernels = { path = "crates/kernels" }
@@ -25,7 +24,6 @@ fancy-regex = { version = "0.14", default-features = false, features = ["std", "
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink", "async-await"] }
 half = { version = "2.7", default-features = false, features = ["std"] }
 libloading = { version = "0.8", default-features = false, features = [] }
-memmap2 = { version = "0.9", default-features = false, features = [] }
 serde ={ version = "1.0", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
 sha2 = { version = "0.10", default-features = false, features = [] }

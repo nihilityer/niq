@@ -429,13 +429,19 @@ struct NiqQsaSelectTopKPrefill {
     int block_topk;
 
     void operator()(sycl::nd_item<1> it) const {
-        auto meta_h = sycl::ext::oneapi::group_local_memory_for_overwrite<uint32_t[2]>(it.get_group());
+        auto meta_h = sycl::ext::oneapi::group_local_memory_for_overwrite<uint32_t[4]>(it.get_group());
         uint32_t* meta = *meta_h;
         auto sel_h = sycl::ext::oneapi::group_local_memory_for_overwrite<uint32_t[1024]>(it.get_group());
         uint32_t* sel = *sel_h;
-        using AtomicRef = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed,
-                                           sycl::memory_scope::work_group,
-                                           sycl::access::address_space::local_space>;
+        auto cnt_h = sycl::ext::oneapi::group_local_memory_for_overwrite<uint32_t[256]>(it.get_group());
+        uint32_t* cnt_gt = *cnt_h;
+        auto cne_h = sycl::ext::oneapi::group_local_memory_for_overwrite<uint32_t[256]>(it.get_group());
+        uint32_t* cnt_eq = *cne_h;
+        auto offg_h = sycl::ext::oneapi::group_local_memory_for_overwrite<uint32_t[256]>(it.get_group());
+        uint32_t* off_gt = *offg_h;
+        auto offe_h = sycl::ext::oneapi::group_local_memory_for_overwrite<uint32_t[256]>(it.get_group());
+        uint32_t* off_eq = *offe_h;
+
         const int row = static_cast<int>(it.get_group(0));
         const int tid = static_cast<int>(it.get_local_id(0));
         if (row >= count) return;
@@ -456,23 +462,40 @@ struct NiqQsaSelectTopKPrefill {
             else hi = mid - 1u;
         }
 
-        uint32_t my_gt = 0u;
-        for (int b = tid; b < num_blocks; b += 256) {
-            if ((ord_float_key(scores[srow + b]) >> 16) > lo) ++my_gt;
+        const int chunk = (num_blocks + 255) >> 8;
+        const int c0 = tid * chunk;
+        const int c1 = (c0 + chunk) < num_blocks ? (c0 + chunk) : num_blocks;
+        uint32_t g = 0u, e = 0u;
+        for (int b = c0; b < c1; ++b) {
+            const uint32_t k = ord_float_key(scores[srow + b]) >> 16;
+            if (k > lo) ++g;
+            else if (k == lo) ++e;
         }
-        const uint32_t total_gt = sycl::reduce_over_group(it.get_group(), my_gt, sycl::plus<uint32_t>());
-        const uint32_t rem = static_cast<uint32_t>(need) - total_gt;
-
-        if (tid == 0) { meta[0] = 0u; meta[1] = 0u; }
+        cnt_gt[tid] = g;
+        cnt_eq[tid] = e;
         sycl::group_barrier(it.get_group());
-        for (int b = tid; b < num_blocks; b += 256) {
+        if (tid == 0) {
+            uint32_t ag = 0u, ae = 0u;
+            for (int t = 0; t < 256; ++t) {
+                off_gt[t] = ag;
+                off_eq[t] = ae;
+                ag += cnt_gt[t];
+                ae += cnt_eq[t];
+            }
+            meta[0] = ag;
+        }
+        sycl::group_barrier(it.get_group());
+        const uint32_t total_gt = meta[0];
+        const uint32_t rem = static_cast<uint32_t>(need) - total_gt;
+        uint32_t pos_gt = off_gt[tid];
+        uint32_t pos_eq = off_eq[tid];
+        for (int b = c0; b < c1; ++b) {
             const uint32_t k = ord_float_key(scores[srow + b]) >> 16;
             if (k > lo) {
-                const uint32_t slot = AtomicRef(meta[0]).fetch_add(1u);
-                if (slot < total_gt) sel[slot] = static_cast<uint32_t>(b);
+                sel[pos_gt++] = static_cast<uint32_t>(b);
             } else if (k == lo) {
-                const uint32_t slot = AtomicRef(meta[1]).fetch_add(1u);
-                if (slot < rem) sel[total_gt + slot] = static_cast<uint32_t>(b);
+                if (pos_eq < rem) sel[total_gt + pos_eq] = static_cast<uint32_t>(b);
+                ++pos_eq;
             }
         }
         sycl::group_barrier(it.get_group());
@@ -766,4 +789,154 @@ struct NiqQsaPrefillPrepare {
         }
     }
 };
+
+struct NiqInt6Slot {
+    const uint8_t* packed;
+    const bf16* scales;
+};
+
+struct NiqInt6MoeDesc {
+    NiqInt6Slot gu;
+    NiqInt6Slot dn;
+};
+
+inline uint32_t load_w24_i6(const uint8_t* p) {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16);
+}
+
+struct NiqDequantInt6 {
+    const NiqInt6Slot* slots;
+    int B;
+    int N;
+    int K;
+    bf16* out;
+
+    void operator()(sycl::nd_item<1> it) const {
+        const int seg_per_row = K >> 3;
+        const int tid = static_cast<int>(it.get_global_linear_id());
+        if (tid >= B * N * seg_per_row) return;
+        const int seg = tid % seg_per_row;
+        const int tmp = tid / seg_per_row;
+        const int row = tmp % N;
+        const int b = tmp / N;
+        const int cg = seg >> 3;
+
+        const NiqInt6Slot& sl = slots[b];
+        const float scale = static_cast<float>(
+            sl.scales[static_cast<size_t>(row) * static_cast<size_t>(K >> 6) + static_cast<size_t>(cg)]);
+        const uint8_t* pb = sl.packed + static_cast<size_t>(row) * static_cast<size_t>((K * 3) >> 2) + static_cast<size_t>(seg) * 6;
+        const uint32_t ws[2] = {load_w24_i6(pb), load_w24_i6(pb + 3)};
+        bf16 vals[8];
+#pragma unroll
+        for (int half = 0; half < 2; ++half) {
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const uint32_t u = (ws[half] >> (6 * j)) & 63u;
+                vals[half * 4 + j] = bf16((static_cast<float>(u) - 32.0f) * scale);
+            }
+        }
+        bf16* dst = out + (static_cast<size_t>(b) * N + row) * K + static_cast<size_t>(seg) * 8;
+        *reinterpret_cast<sycl::vec<bf16, 8>*>(dst) =
+            sycl::vec<bf16, 8>(vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6], vals[7]);
+    }
+};
+
+struct NiqMoeGuInt6 {
+    const NiqInt6MoeDesc* descs;
+    const int* slot_map;
+    const int* moe_ids;
+    const bf16* x;
+    bf16* h;
+    int top_k;
+    int inter;
+    int hidden;
+
+    [[sycl::reqd_sub_group_size(16)]] void operator()(sycl::nd_item<1> it) const {
+        auto sg = it.get_sub_group();
+        const int lid = static_cast<int>(it.get_local_id(0));
+        const int lane = lid & 15;
+        const int pair_id = static_cast<int>(it.get_group(0)) * 4 + (lid >> 4);
+        if (pair_id >= top_k * inter) return;
+        const int t = pair_id / inter;
+        const int c = pair_id % inter;
+        const int exp_id = moe_ids[t];
+        const int gslot = exp_id >= 0 ? slot_map[exp_id] : -1;
+        if (gslot < 0) return;
+
+        const NiqInt6Slot& slot = descs[gslot].gu;
+        const int nblk = hidden >> 6;
+        const size_t row_bytes = static_cast<size_t>((hidden * 3) >> 2);
+        auto dot_one = [&](int c_row) -> float {
+            const uint8_t* wr = slot.packed + static_cast<size_t>(c_row) * row_bytes;
+            const bf16* sr = slot.scales + static_cast<size_t>(c_row) * nblk;
+            float acc = 0.0f;
+            for (int g = 0; g < nblk; ++g) {
+                const uint32_t w24 = load_w24_i6(wr + static_cast<size_t>(g) * 48 + static_cast<size_t>(lane) * 3);
+                const float sc = static_cast<float>(sr[g]);
+                const bf16* xp = x + static_cast<size_t>(g) * 64 + static_cast<size_t>(lane) * 4;
+                float bsum = 0.0f;
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const uint32_t u = (w24 >> (6 * j)) & 63u;
+                    bsum += (static_cast<float>(u) - 32.0f) * static_cast<float>(xp[j]);
+                }
+                acc += bsum * sc;
+            }
+            return sycl::reduce_over_group(sg, acc, sycl::plus<float>());
+        };
+        const float gval = dot_one(c);
+        const float uval = dot_one(c + inter);
+        if (lane == 0) {
+            h[static_cast<size_t>(t) * inter + c] = bf16(silu_f(gval) * uval);
+        }
+    }
+};
+
+struct NiqMoeDownInt6 {
+    const NiqInt6MoeDesc* descs;
+    const int* slot_map;
+    const int* moe_ids;
+    const bf16* h;
+    float* down_acc;
+    int top_k;
+    int hidden;
+    int inter;
+
+    [[sycl::reqd_sub_group_size(16)]] void operator()(sycl::nd_item<1> it) const {
+        auto sg = it.get_sub_group();
+        const int lid = static_cast<int>(it.get_local_id(0));
+        const int lane = lid & 15;
+        const int out_id = static_cast<int>(it.get_group(0)) * 4 + (lid >> 4);
+        if (out_id >= top_k * hidden) return;
+        const int t = out_id / hidden;
+        const int c = out_id % hidden;
+        const int exp_id = moe_ids[t];
+        const int gslot = exp_id >= 0 ? slot_map[exp_id] : -1;
+        if (gslot < 0) return;
+
+        const NiqInt6Slot& slot = descs[gslot].dn;
+        const uint8_t* wr = slot.packed + static_cast<size_t>(c) * static_cast<size_t>((inter * 3) >> 2);
+        const bf16* sr = slot.scales + static_cast<size_t>(c) * (inter >> 6);
+        const bf16* xv = h + static_cast<size_t>(t) * inter;
+        const int nblk = inter >> 6;
+        float acc = 0.0f;
+        for (int g = 0; g < nblk; ++g) {
+            const uint32_t w24 = load_w24_i6(wr + static_cast<size_t>(g) * 48 + static_cast<size_t>(lane) * 3);
+            const float sc = static_cast<float>(sr[g]);
+            const bf16* xp = xv + static_cast<size_t>(g) * 64 + static_cast<size_t>(lane) * 4;
+            float bsum = 0.0f;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const uint32_t u = (w24 >> (6 * j)) & 63u;
+                bsum += (static_cast<float>(u) - 32.0f) * static_cast<float>(xp[j]);
+            }
+            acc += bsum * sc;
+        }
+        const float total = sycl::reduce_over_group(sg, acc, sycl::plus<float>());
+        if (lane == 0) {
+            down_acc[static_cast<size_t>(t) * hidden + c] = total;
+        }
+    }
+};
+
 }

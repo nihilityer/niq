@@ -5,7 +5,6 @@ use super::{AppState, ServeOptions, epoch_secs};
 use nihility_iq_engine::engine::{Engine, EngineConfig, GenSummary};
 use nihility_iq_engine::sampler::SampleParams;
 use nihility_iq_engine::tokenizer::Tokenizer;
-use nihility_iq_gguf::format::ModelGguf;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -46,9 +45,7 @@ pub struct MetricsSnapshot {
 }
 
 pub fn spawn_worker(opts: &ServeOptions) -> Result<Arc<AppState>, String> {
-    let gguf = ModelGguf::open(&opts.model_path).map_err(|e| format!("GGUF 打开失败: {e}"))?;
-    let tok = Arc::new(Tokenizer::from_gguf(&gguf).map_err(|e| e.message)?);
-    drop(gguf);
+    let tok = Arc::new(Tokenizer::from_hf_dir(&opts.model_path).map_err(|e| e.message)?);
 
     let (tx, rx) = std::sync::mpsc::channel::<GenerateJob>();
     let ready = Arc::new(AtomicBool::new(false));
