@@ -28,6 +28,7 @@ nihility-iq/
 │   └── engine/         分词、chat 模板、模型前向、专家缓存、采样与推理引擎（包名 nihility-iq-engine）
 ├── apps/               可执行程序
 │   └── iq/             `niq` 命令行与 OpenAI HTTP/SSE 服务（包名 nihility-iq，含 serve 与 runtime download）
+├── docs/               技术细节文档（架构、模型格式、性能、HTTP 接口与开发指南）
 └── models/             本地模型目录（git 忽略，标准 safetensors + 标准 tokenizer 文件）
 ```
 
