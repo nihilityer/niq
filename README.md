@@ -96,6 +96,8 @@ python3 tools/weights/prepare_weights.py \
 
 ## 使用
 
+默认最大上下文为 `--ctx 40960`（40k，足以覆盖约 39.3k 输入加短输出），此时每层专家缓存为 105 槽；如需更长上下文可显式传 `--ctx 43008` 或 `--ctx 65536`（后者每层 96 槽）。
+
 ```bash
 MODEL=/path/to/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
 

@@ -19,7 +19,7 @@ pub struct ModelArgs {
     #[arg(short = 'm', long)]
     pub model: PathBuf,
     /// 最大上下文长度
-    #[arg(long, default_value_t = 65536)]
+    #[arg(long, default_value_t = 40960)]
     pub ctx: usize,
     /// 显存专家缓存预算（GB）
     #[arg(long, default_value_t = 9.0)]
