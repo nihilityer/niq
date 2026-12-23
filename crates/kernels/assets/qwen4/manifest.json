@@ -1,0 +1,1228 @@
+{
+ "modules": [
+  {
+   "offset": 0,
+   "size": 19888
+  },
+  {
+   "offset": 19968,
+   "size": 10624
+  },
+  {
+   "offset": 30720,
+   "size": 8672
+  },
+  {
+   "offset": 39424,
+   "size": 48736
+  },
+  {
+   "offset": 88320,
+   "size": 104464
+  },
+  {
+   "offset": 193024,
+   "size": 352344
+  },
+  {
+   "offset": 545536,
+   "size": 12976
+  },
+  {
+   "offset": 558592,
+   "size": 15240
+  },
+  {
+   "offset": 573952,
+   "size": 16152
+  },
+  {
+   "offset": 590336,
+   "size": 17048
+  },
+  {
+   "offset": 607488,
+   "size": 115808
+  },
+  {
+   "offset": 723456,
+   "size": 163984
+  },
+  {
+   "offset": 887552,
+   "size": 73576
+  },
+  {
+   "offset": 961280,
+   "size": 145312
+  },
+  {
+   "offset": 1106688,
+   "size": 19456
+  },
+  {
+   "offset": 1126144,
+   "size": 52248
+  },
+  {
+   "offset": 1178624,
+   "size": 19256
+  },
+  {
+   "offset": 1198080,
+   "size": 16888
+  },
+  {
+   "offset": 1214976,
+   "size": 82656
+  },
+  {
+   "offset": 1297664,
+   "size": 17880
+  },
+  {
+   "offset": 1315584,
+   "size": 198312
+  },
+  {
+   "offset": 1513984,
+   "size": 19200
+  },
+  {
+   "offset": 1533184,
+   "size": 9168
+  },
+  {
+   "offset": 1542400,
+   "size": 16032
+  },
+  {
+   "offset": 1558528,
+   "size": 83552
+  },
+  {
+   "offset": 1642240,
+   "size": 10984
+  },
+  {
+   "offset": 1653248,
+   "size": 12160
+  },
+  {
+   "offset": 1665536,
+   "size": 6240
+  },
+  {
+   "offset": 1671936,
+   "size": 15104
+  },
+  {
+   "offset": 1687040,
+   "size": 19784
+  },
+  {
+   "offset": 1707008,
+   "size": 11696
+  },
+  {
+   "offset": 1718784,
+   "size": 13504
+  },
+  {
+   "offset": 1732352,
+   "size": 50712
+  },
+  {
+   "offset": 1783296,
+   "size": 30304
+  },
+  {
+   "offset": 1813760,
+   "size": 16024
+  },
+  {
+   "offset": 1829888,
+   "size": 10816
+  },
+  {
+   "offset": 1840896,
+   "size": 9632
+  },
+  {
+   "offset": 1850624,
+   "size": 27080
+  },
+  {
+   "offset": 1877760,
+   "size": 27376
+  },
+  {
+   "offset": 1905152,
+   "size": 35664
+  },
+  {
+   "offset": 1940992,
+   "size": 19960
+  },
+  {
+   "offset": 1960960,
+   "size": 36792
+  },
+  {
+   "offset": 1997824,
+   "size": 63072
+  },
+  {
+   "offset": 2061056,
+   "size": 30992
+  },
+  {
+   "offset": 2092288,
+   "size": 87896
+  }
+ ],
+ "kernels": {
+  "gemv_bf16_r1": {
+   "symbol": "_ZTSU21cuid_a960a7e7f18f4a84N5aurex12_GLOBAL__N_114GemvBf16KernelILi1EEE",
+   "args": [
+    8,
+    8,
+    8,
+    4,
+    4,
+    4
+   ],
+   "wg": 256,
+   "module": 6,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "gemv_bf16_r2": {
+   "symbol": "_ZTSU21cuid_a960a7e7f18f4a84N5aurex12_GLOBAL__N_114GemvBf16KernelILi2EEE",
+   "args": [
+    8,
+    8,
+    8,
+    4,
+    4,
+    4
+   ],
+   "wg": 256,
+   "module": 7,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "gemv_bf16_r3": {
+   "symbol": "_ZTSU21cuid_a960a7e7f18f4a84N5aurex12_GLOBAL__N_114GemvBf16KernelILi3EEE",
+   "args": [
+    8,
+    8,
+    8,
+    4,
+    4,
+    4
+   ],
+   "wg": 256,
+   "module": 8,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "gemv_bf16_r4": {
+   "symbol": "_ZTSU21cuid_a960a7e7f18f4a84N5aurex12_GLOBAL__N_114GemvBf16KernelILi4EEE",
+   "args": [
+    8,
+    8,
+    8,
+    4,
+    4,
+    4
+   ],
+   "wg": 256,
+   "module": 9,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "gemm_nt_cab4": {
+   "symbol": "_ZTSU21cuid_f67c07bf002eec96N5aurex12_GLOBAL__N_122GemmExt128x256PureNoneILb1ELb0ELb0EEE",
+   "args": [
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 32,
+   "module": 5,
+   "slm": 49152,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "hc_norm": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_133EsimdHcInjectGroupedRmsNormKernelE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 16,
+   "module": 15,
+   "slm": 1024,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "hc_down_r1": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_129EsimdHcDecodeDownInjectKernelILi1EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4
+   ],
+   "wg": 16,
+   "module": 14,
+   "slm": 1024,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "hc_up_r1": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_124EsimdHcDecodeUpMixKernelILi1ELi256EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    4
+   ],
+   "wg": 32,
+   "module": 16,
+   "slm": 1024,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "moe_front_r1": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_124EsimdMoeFrontFusedKernelILi1ELi2ELi8EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4
+   ],
+   "wg": 16,
+   "module": 19,
+   "slm": 1024,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "router_topk256": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_131EsimdRouterSoftmaxTopK256KernelE",
+   "args": [
+    8,
+    8,
+    8,
+    4,
+    4,
+    8
+   ],
+   "wg": 1,
+   "module": 43,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "moe_gu_routed": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_141EsimdMoeNested256GateUpSwigluRoutedKernelILNS_6detail13RoutedMoeModeE0EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 32,
+   "module": 20,
+   "slm": 2048,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "moe_down_routed": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_142EsimdMoeNested256DownToRankRoutedF32KernelILNS_6detail13RoutedMoeModeE0EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 32,
+   "module": 18,
+   "slm": 2048,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "moe_accum": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_131EsimdMoeOrderedAccumulateKernelE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4
+   ],
+   "wg": 16,
+   "module": 17,
+   "slm": 1024,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "gdn_dec": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_124EsimdGdnDecodeBf16KernelILb1EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    8,
+    4,
+    4,
+    4,
+    4,
+    8
+   ],
+   "wg": 64,
+   "module": 3,
+   "slm": 21504,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "gdn_commit": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_131EsimdGdnCommitConvHistoryKernelE",
+   "args": [
+    8,
+    8,
+    4,
+    8,
+    4
+   ],
+   "wg": 16,
+   "module": 2,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "qgkv_ext_bf16": {
+   "symbol": "_ZTSU21cuid_d27d3a98a739c9eaN5aurex6detail12_GLOBAL__N_136DecodePrepareQgkvExtBf16DirectKernelE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 16,
+   "module": 37,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "qsa_prep_ck": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex6detail12_GLOBAL__N_131EsimdQsaPrepareQCompressKKernelE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4
+   ],
+   "wg": 32,
+   "module": 38,
+   "slm": 1024,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "qsa_score_hist": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex6detail12_GLOBAL__N_134EsimdQsaScoreHistCompressedKKernelE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 32,
+   "module": 39,
+   "slm": 24576,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "qsa_sel_topk": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex6detail12_GLOBAL__N_134EsimdQsaSelectTopKBlocksFastKernelE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4
+   ],
+   "wg": 64,
+   "module": 42,
+   "slm": 38912,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "qsa_sdpa_p1": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_131EsimdSdpaQsa256Phase1Bf16KernelILi8EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 16,
+   "module": 41,
+   "slm": 5120,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "qsa_sdpa_merge": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_130EsimdSdpaQsa256MergeGateKernelE",
+   "args": [
+    8,
+    8,
+    8,
+    4,
+    4,
+    4
+   ],
+   "wg": 16,
+   "module": 40,
+   "slm": 1024,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "argmax_p1": {
+   "symbol": "_ZTSU21cuid_d27d3a98a739c9eaN5aurex12_GLOBAL__N_122EsimdArgmaxPass1KernelE",
+   "args": [
+    8,
+    8,
+    8,
+    4
+   ],
+   "wg": 16,
+   "module": 0,
+   "slm": 1024,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "argmax_p2": {
+   "symbol": "_ZTSU21cuid_d27d3a98a739c9eaN5aurex12_GLOBAL__N_122EsimdArgmaxPass2KernelE",
+   "args": [
+    8,
+    8,
+    8
+   ],
+   "wg": 1,
+   "module": 1,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "grouped_gemm_l_nt_bf16": {
+   "symbol": "_ZTSU21cuid_a419b6cb00759283N5aurex12_GLOBAL__N_127GroupedGemmBf16NoBiasKernelILb1ELb1ELb0EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 32,
+   "module": 10,
+   "slm": 24576,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "grouped_gemm_s_nt_bf16": {
+   "symbol": "_ZTSU21cuid_a419b6cb00759283N5aurex12_GLOBAL__N_127GroupedGemmBf16NoBiasKernelILb0ELb1ELb0EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 32,
+   "module": 11,
+   "slm": 24576,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "grouped_swiglu_l_nt": {
+   "symbol": "_ZTSU21cuid_a419b6cb00759283N5aurex12_GLOBAL__N_132GroupedSwigluGemmLargeBf16KernelE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 32,
+   "module": 12,
+   "slm": 24576,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "grouped_swiglu_s_nt": {
+   "symbol": "_ZTSU21cuid_a419b6cb00759283N5aurex12_GLOBAL__N_127GroupedSwigluGemmBf16KernelILb1EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 32,
+   "module": 13,
+   "slm": 24576,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "gdn_scan_xmx": {
+   "symbol": "_ZTSU21cuid_a419b6cb00759283N5aurex12_GLOBAL__N_126EsimdGdnChunkScanXmxKernelE",
+   "args": [
+    8,
+    8,
+    8,
+    4,
+    4
+   ],
+   "wg": 16,
+   "module": 4,
+   "slm": 31744,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "sdpa_pre_qsa_g8": {
+   "symbol": "_ZTSU21cuid_a419b6cb00759283N5aurex12_GLOBAL__N_129EsimdSdpaPrefillQsaD256KernelILb0ELb1ELi8EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 4,
+   "module": 44,
+   "slm": 4096,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_inc_mod": {
+   "symbol": "_ZTSN3niq9NiqIncModE",
+   "args": [
+    8,
+    4,
+    4
+   ],
+   "wg": 32,
+   "module": 27,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_gdn_prep": {
+   "symbol": "_ZTSN3niq13NiqGdnPrepareE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    8
+   ],
+   "wg": 16,
+   "module": 24,
+   "slm": 4096,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_gdn_finish": {
+   "symbol": "_ZTSN3niq12NiqGdnFinishE",
+   "args": [
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4,
+    4,
+    8
+   ],
+   "wg": 16,
+   "module": 23,
+   "slm": 4096,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_ring_write": {
+   "symbol": "_ZTSN3niq20NiqBf16RowsToF32RingE",
+   "args": [
+    8,
+    8,
+    4,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 64,
+   "module": 35,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_hc_mix_red": {
+   "symbol": "_ZTSN3niq21NiqHcMixReduceSigmoidE",
+   "args": [
+    8,
+    8,
+    8,
+    4,
+    4,
+    4
+   ],
+   "wg": 64,
+   "module": 26,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_ple_conv_pre": {
+   "symbol": "_ZTSN3niq17NiqPleConvPrefillE",
+   "args": [
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    8,
+    8,
+    8
+   ],
+   "wg": 64,
+   "module": 29,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_qsa_idx_pre": {
+   "symbol": "_ZTSN3niq20NiqQsaIndexerPrefillE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 32,
+   "module": 32,
+   "slm": 4096,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_qsa_bscore": {
+   "symbol": "_ZTSN3niq24NiqQsaBlockScoresPrefillE",
+   "args": [
+    8,
+    8,
+    8,
+    4,
+    4,
+    4
+   ],
+   "wg": 128,
+   "module": 31,
+   "slm": 2048,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_qsa_topk": {
+   "symbol": "_ZTSN3niq23NiqQsaSelectTopKPrefillE",
+   "args": [
+    8,
+    8,
+    4,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 256,
+   "module": 34,
+   "slm": 8224,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_dequant_nf4": {
+   "symbol": "_ZTSN3niq19NiqDequantNf4NestedE",
+   "args": [
+    8,
+    4,
+    4,
+    4,
+    8
+   ],
+   "wg": 64,
+   "module": 21,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_swiglu": {
+   "symbol": "_ZTSN3niq9NiqSwigluE",
+   "args": [
+    8,
+    8,
+    4,
+    4
+   ],
+   "wg": 64,
+   "module": 36,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_moe_red": {
+   "symbol": "_ZTSN3niq18NiqMoeGatherReduceE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4,
+    8,
+    8
+   ],
+   "wg": 64,
+   "module": 28,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_hc_down_epi": {
+   "symbol": "_ZTSN3niq17NiqHcDownEpilogueE",
+   "args": [
+    8,
+    8,
+    8,
+    4,
+    4
+   ],
+   "wg": 64,
+   "module": 25,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_gather_bf16": {
+   "symbol": "_ZTSN3niq17NiqGatherRowsBf16E",
+   "args": [
+    8,
+    8,
+    8,
+    4,
+    4
+   ],
+   "wg": 64,
+   "module": 22,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_ple_gv": {
+   "symbol": "_ZTSN3niq15NiqPleGateValueE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 16,
+   "module": 30,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_qsa_pre_prep": {
+   "symbol": "_ZTSN3niq20NiqQsaPrefillPrepareE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 16,
+   "module": 33,
+   "slm": 4096,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  }
+ }
+}

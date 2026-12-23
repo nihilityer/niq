@@ -15,6 +15,8 @@ readme = "README.md"
 [workspace.dependencies]
 nihility-iq-gguf = { path = "crates/gguf" }
 nihility-iq-engine = { path = "crates/engine" }
+nihility-iq-ze = { path = "crates/ze" }
+nihility-iq-kernels = { path = "crates/kernels" }
 
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "original-uri", "query", "tokio"] }
 bytemuck = { version = "1.25", default-features = false, features = ["derive"] }
@@ -22,15 +24,15 @@ clap = { version = "4.6", default-features = false, features = ["std", "color", 
 fancy-regex = { version = "0.14", default-features = false, features = ["std", "unicode", "perf"] }
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink", "async-await"] }
 half = { version = "2.7", default-features = false, features = ["std"] }
+libloading = { version = "0.8", default-features = false, features = [] }
 memmap2 = { version = "0.9", default-features = false, features = [] }
-rayon = { version = "1.11", default-features = false, features = [] }
 serde ={ version = "1.0", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
+sha2 = { version = "0.10", default-features = false, features = [] }
 thiserror = { version = "2.0", default-features = false, features = ["std"] }
 tokio = { version = "1.53", default-features = false, features = ["rt-multi-thread", "macros", "sync", "net", "time", "signal"] }
 tracing = { version = "0.1", default-features = false, features = ["std", "attributes"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "ansi", "registry", "smallvec", "tracing-log", "env-filter"] }
-wgpu = { version = "27.0", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
 
 [workspace.lints.rust]
 missing_docs = "deny"

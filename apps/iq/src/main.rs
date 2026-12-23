@@ -2,6 +2,7 @@
 
 mod commands;
 mod error;
+mod runtime_dl;
 mod server;
 
 use clap::{Parser, Subcommand};
@@ -12,7 +13,10 @@ use std::io;
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
-#[command(name = "niq", about = "纯 Rust + wgpu 的 Qwen4-35B-A3B 推理引擎")]
+#[command(
+    name = "niq",
+    about = "纯 Rust Level Zero 原生内核的 Qwen4-35B-A3B 推理引擎"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Command,
@@ -20,6 +24,11 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Level Zero 用户态运行时管理
+    Runtime {
+        #[command(subcommand)]
+        action: RuntimeAction,
+    },
     /// 查看 GPU 与模型元信息
     Inspect {
         /// 模型首分片路径（可选）
@@ -112,6 +121,22 @@ enum Command {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum RuntimeAction {
+    /// 下载并解包官方 Level Zero 用户态运行时（无需 root）
+    Download {
+        /// 安装目录（默认 <可执行文件所在目录>/runtime）
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// HTTP/HTTPS 代理地址（如 <http://127.0.0.1:1080>）
+        #[arg(long)]
+        proxy: Option<String>,
+        /// compute-runtime 发行 tag（默认 latest）
+        #[arg(long)]
+        compute_tag: Option<String>,
+    },
+}
+
 fn main() {
     match tracing_subscriber::fmt()
         .with_writer(io::stderr)
@@ -141,6 +166,17 @@ fn print_main_error(err: &AppError) {
 
 fn run() -> Result<(), AppError> {
     match Cli::parse().cmd {
+        Command::Runtime { action } => match action {
+            RuntimeAction::Download {
+                dir,
+                proxy,
+                compute_tag,
+            } => runtime_dl::download_runtime(&runtime_dl::RuntimeDownloadArgs {
+                dir,
+                proxy,
+                compute_tag,
+            }),
+        },
         Command::Inspect { model } => commands::inspect(model),
         Command::Tokenize {
             model,

@@ -49,3 +49,12 @@ impl From<serde_json::Error> for AppError {
         }
     }
 }
+
+impl From<nihility_iq_ze::ZeError> for AppError {
+    fn from(value: nihility_iq_ze::ZeError) -> Self {
+        Self {
+            message: "Level Zero 错误".to_owned(),
+            source: Some(Box::new(value)),
+        }
+    }
+}

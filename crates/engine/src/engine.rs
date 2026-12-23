@@ -3,9 +3,8 @@
 use crate::chat::{Message, TemplateOptions, encode_chat};
 use crate::config::ModelConfig;
 use crate::error::EngineError;
-use crate::gpu::context::GpuContext;
-use crate::model::expert_cache::ExpertCache;
-use crate::model::forward::{ForwardModel, SessionCheckpoint};
+use crate::qwen4::Qwen4Model;
+use crate::qwen4::SessionCheckpoint;
 use crate::sampler::{SampleParams, Sampler};
 use crate::tokenizer::{StreamDecoder, Tokenizer};
 use nihility_iq_gguf::format::ModelGguf;
@@ -70,7 +69,7 @@ pub struct GenSummary {
 
 /// 推理引擎。
 pub struct Engine {
-    model: ForwardModel,
+    model: Qwen4Model,
     tok: Tokenizer,
     default_sample: SampleParams,
     seed: u64,
@@ -101,18 +100,7 @@ impl Engine {
         let think_start = tok.special_id("<think>")?;
         let think_end = tok.special_id("</think>")?;
         let eos_primary = tok.eos_id;
-        let ctx = Arc::new(GpuContext::init()?);
-        let cache = if cfg.expert_cache_gb > 0.0 {
-            Some(ExpertCache::new(
-                &ctx,
-                &gguf,
-                mcfg.n_layer,
-                cfg.expert_cache_gb,
-            )?)
-        } else {
-            None
-        };
-        let model = ForwardModel::load(ctx, gguf, mcfg, cfg.max_ctx)?.with_expert_cache(cache);
+        let model = Qwen4Model::load(&cfg.model_path, mcfg, cfg.max_ctx, cfg.expert_cache_gb)?;
         Ok(Self {
             model,
             tok,
@@ -210,35 +198,43 @@ impl Engine {
         let mut finish = FinishReason::Length;
         let mut stop_hit = false;
 
+        let greedy = sample_p.temperature <= 1e-6;
         let t1 = Instant::now();
-        let mut cur_logits = logits;
+        let mut next = sampler.sample(&logits);
         let mut content_all = String::new();
         while completion_tokens < max_new {
-            let next = sampler.sample(&cur_logits);
+            let tok_id = next;
             completion_tokens += 1;
 
-            if next == self.eos_primary
-                || next == self.tok.pad_id
-                || next == self.tok.special_id("<|endoftext|>").unwrap_or(248044)
+            if tok_id == self.eos_primary
+                || tok_id == self.tok.pad_id
+                || tok_id == self.tok.special_id("<|endoftext|>").unwrap_or(248044)
             {
-                self.model.step(next)?;
+                if !greedy {
+                    drop(self.model.step(tok_id)?);
+                }
                 finish = FinishReason::Stop;
                 stop_hit = true;
                 break;
             }
 
-            if next == self.think_start || next == self.think_end {
+            if tok_id == self.think_start || tok_id == self.think_end {
                 let tail = decoder.flush();
                 if !tail.is_empty() && !on_delta(&tail, in_think) {
                     finish = FinishReason::Cancelled;
                     break;
                 }
-                in_think = next == self.think_start;
-                cur_logits = self.model.step(next)?;
+                in_think = tok_id == self.think_start;
+                next = if greedy {
+                    self.model.step_greedy(tok_id)?
+                } else {
+                    let l = self.model.step(tok_id)?;
+                    sampler.sample(&l)
+                };
                 continue;
             }
 
-            let raw = self.tok.decode_bytes(&[next], true);
+            let raw = self.tok.decode_bytes(&[tok_id], true);
             let piece = decoder.push(&raw);
             if !in_think && !piece.is_empty() {
                 let cand = format!("{content_all}{piece}");
@@ -269,7 +265,12 @@ impl Engine {
                 finish = FinishReason::Cancelled;
                 break;
             }
-            cur_logits = self.model.step(next)?;
+            next = if greedy {
+                self.model.step_greedy(tok_id)?
+            } else {
+                let l = self.model.step(tok_id)?;
+                sampler.sample(&l)
+            };
         }
 
         if !stop_hit && finish == FinishReason::Length {
@@ -291,20 +292,29 @@ impl Engine {
         })
     }
 
+    /// 专家缓存槽位数与已分配显存字节数。
+    #[must_use]
+    pub fn cache_mem_info(&self) -> (usize, usize) {
+        (
+            self.model.expert_slots_per_layer(),
+            self.model.allocated_device_bytes(),
+        )
+    }
+
     /// 最近一次单步缓存命中率与平均速度指标。
     #[must_use]
     pub const fn hit_rate(&self) -> f64 {
-        self.model.last_hit_rate
+        self.model.last_hit_rate()
     }
 
     /// 获取最近单步的分项耗时（毫秒）。
     #[must_use]
     pub const fn last_step_breakdown(&self) -> [f64; 4] {
         [
-            self.model.last_stats.step_ms,
-            self.model.last_stats.gpu_wait_ms,
-            self.model.last_stats.plan_ms,
-            self.model.last_stats.cpu_expert_ms,
+            self.model.last_stats().step_ms,
+            self.model.last_stats().gpu_wait_ms,
+            self.model.last_stats().plan_ms,
+            self.model.last_stats().cpu_expert_ms,
         ]
     }
 
@@ -317,6 +327,6 @@ impl Engine {
     /// 最近一次单步耗时。
     #[must_use]
     pub const fn last_step_ms(&self) -> f64 {
-        self.model.last_stats.step_ms
+        self.model.last_stats().step_ms
     }
 }

@@ -5,10 +5,10 @@ use clap::Args;
 use nihility_iq_engine::chat::{Content, Message, TemplateOptions};
 use nihility_iq_engine::config::ModelConfig;
 use nihility_iq_engine::engine::{Engine, EngineConfig};
-use nihility_iq_engine::gpu::context::GpuContext;
 use nihility_iq_engine::sampler::SampleParams;
 use nihility_iq_engine::tokenizer::Tokenizer;
 use nihility_iq_gguf::format::ModelGguf;
+use nihility_iq_ze::ZeContext;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -22,7 +22,7 @@ pub struct ModelArgs {
     #[arg(long, default_value_t = 65536)]
     pub ctx: usize,
     /// 显存专家缓存预算（GB）
-    #[arg(long, default_value_t = 6.0)]
+    #[arg(long, default_value_t = 9.0)]
     pub vram_expert_gb: f64,
     /// `MoE` 策略：hybrid 或 cpu
     #[arg(long, default_value = "hybrid")]
@@ -43,15 +43,11 @@ impl ModelArgs {
 
 /// `inspect` 命令。
 pub fn inspect(model: Option<PathBuf>) -> Result<(), AppError> {
-    let ctx = GpuContext::init()?;
-    let bw = ctx.bench_h2d(256)?;
+    let ctx = ZeContext::init()?;
     let mut info = serde_json::json!({
-        "adapter": ctx.adapter_info.name,
-        "driver": ctx.adapter_info.driver_info,
-        "max_buffer_size": ctx.limits.max_buffer_size,
-        "max_storage_buffer_binding_size": ctx.limits.max_storage_buffer_binding_size,
-        "max_push_constant_size": ctx.limits.max_push_constant_size,
-        "h2d_staging_gb_s": bw,
+        "backend": "level_zero_native_dg2",
+        "compute_ordinal": ctx.compute_ordinal(),
+        "copy_ordinal": ctx.copy_ordinal(),
     });
     if let Some(path) = model {
         let gguf = ModelGguf::open(&path).map_err(|e| AppError::new(e.message))?;
@@ -400,6 +396,8 @@ pub fn bench(args: &BenchArgs) -> Result<(), AppError> {
         "prefill_tps": prefill_tps,
         "decode_tps": decode_tps,
         "expert_hit_rate": engine.hit_rate(),
+        "expert_slots_per_layer": engine.cache_mem_info().0,
+        "vram_allocated_mb": engine.cache_mem_info().1 / 1_000_000,
         "last_step_breakdown_ms": {
             "total": engine.last_step_breakdown()[0],
             "gpu_batch_wait": engine.last_step_breakdown()[1],

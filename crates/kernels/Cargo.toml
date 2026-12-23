@@ -1,0 +1,15 @@
+[package]
+name = "nihility-iq-kernels"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+readme.workspace = true
+
+[dependencies]
+nihility-iq-ze.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
