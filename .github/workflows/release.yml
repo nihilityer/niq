@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  release-linux:
+    name: Build and release Linux x86_64
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build niq
+        run: cargo build --release --locked -p nihility-iq
+
+      - name: Package artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG="niq-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu"
+          mkdir -p "${PKG}" dist
+          cp target/release/niq "${PKG}/niq"
+          cp README.md LICENSE "${PKG}/"
+          cp -r licenses "${PKG}/licenses"
+          tar -czf "dist/${PKG}.tar.gz" "${PKG}"
+          (cd dist && sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256")
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" dist/* --generate-notes --title "${GITHUB_REF_NAME}"

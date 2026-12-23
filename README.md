@@ -140,4 +140,6 @@ python3 tools/weights/prepare_native_model.py --out models/qwen4-35b-a3b --only-
 
 ## 参考与许可证
 
-- 内核与算子 ABI 参考 Aurex 内核库，热点专家表与异构调度思路参考 [Aila](https://github.com/Blackwood416/Aila)。许可证文本附于 `licenses/`（`Aila-LICENSE`、`Aurex-LICENSE`）。
+本项目采用 [MIT 许可证](LICENSE)。
+
+- 内核与算子 ABI 参考 Aurex 内核库，热点专家表与异构调度思路参考 [Aila](https://github.com/Blackwood416/Aila)。第三方许可证文本附于 `licenses/`（`Aila-LICENSE`、`Aurex-LICENSE`）。
