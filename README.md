@@ -50,7 +50,7 @@
 ./target/release/niq model download --source hf-mirror
 ```
 
-模型同时镜像在 [HuggingFace](https://huggingface.co/nihilityer/Qwen4-35B-A3B-int6) 与 [ModelScope](https://www.modelscope.cn/models/nihilityers/Qwen4-35B-A3B-int6)。镜像站自定义、代理环境变量、断点续传与自行转换脚本详见 [docs/model-format.md](docs/model-format.md)。
+模型同时镜像在 [HuggingFace](https://huggingface.co/nihilityer/Qwen4-35B-A3B-int6) 与 [ModelScope](https://www.modelscope.cn/models/nihilityers/Qwen4-35B-A3B-int6)。`niq model download` 在较新的源码构建中提供；若使用已发布的 `v0.1.0` 预编译包，可改用 `hf download nihilityer/Qwen4-35B-A3B-int6 --local-dir models/qwen4-35b-a3b` 或 ModelScope 官方 CLI 下载。镜像站自定义、代理环境变量、断点续传与自行转换脚本详见 [docs/model-format.md](docs/model-format.md)。
 
 ### 4. 运行
 
