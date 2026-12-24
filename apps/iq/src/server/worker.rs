@@ -65,6 +65,9 @@ pub fn spawn_worker(opts: &ServeOptions) -> Result<Arc<AppState>, String> {
         expert_cache_gb: opts.expert_cache_gb,
         sample: opts.sample,
         seed: 42,
+        max_batch: 4,
+        prefill_chunk: 1024,
+        kv_pool_gb: 0.0,
     };
     let ready_c = Arc::clone(&ready);
     let metrics_c = Arc::clone(&metrics);

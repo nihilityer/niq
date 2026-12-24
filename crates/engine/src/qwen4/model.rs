@@ -1,4 +1,4 @@
-//! 模型加载、会话重置与快照。
+//! 模型加载、显存预算与槽位重置。
 
 use crate::config::ModelConfig;
 use crate::error::EngineError;
@@ -6,12 +6,15 @@ use crate::st::StStore;
 use nihility_iq_kernels::qwen4::KernelTable;
 use nihility_iq_ze::ZeContext;
 
+use super::Qwen4Model;
+use super::bscratch::BScratch;
 use super::experts::ExpertStore;
+use super::kv_pool::PagedKvPool;
 use super::ple::PleStore;
-use super::scratch::{DScratch, PScratch};
+use super::scratch::PScratch;
+use super::slots::{SlotMeta, SlotStorage};
 use super::types::*;
 use super::weights::{Uploader, layer_prefix, load_weights};
-use super::{QsaKv, Qwen4Model, SessionCheckpoint};
 
 fn expert_slots_per_layer(gb: f64) -> usize {
     #[allow(
@@ -34,16 +37,19 @@ pub const fn qsa_index(layer: usize) -> usize {
 }
 
 impl Qwen4Model {
-    /// 加载 Qwen4 L0 模型。
-    ///
-    /// # Errors
-    /// 权重文件缺失、L0 初始化或显存分配失败时返回错误。
     pub fn load(
         model_path: &std::path::Path,
         cfg: ModelConfig,
         max_ctx: usize,
         expert_cache_gb: f64,
+        max_batch: usize,
+        kv_pool_gb: f64,
     ) -> Result<Self, EngineError> {
+        if !(1..=MAX_BATCH_LIMIT).contains(&max_batch) {
+            return Err(EngineError::new(format!(
+                "max_batch 需在 1..={MAX_BATCH_LIMIT}，实际 {max_batch}"
+            )));
+        }
         if cfg.hidden != HIDDEN || cfg.n_layer != N_LAYERS || cfg.n_expert != N_EXPERTS {
             return Err(EngineError::new(format!(
                 "模型超参与 Qwen4-35B-A3B 不符: hidden={} layers={} experts={}",
@@ -51,7 +57,7 @@ impl Qwen4Model {
             )));
         }
         let ctx = ZeContext::init()?;
-        let mut up = Uploader::new(&ctx)?;
+        let up = Uploader::new(&ctx)?;
         let kt = KernelTable::load(&ctx)?;
         let queue = ctx.create_queue(ctx.compute_ordinal())?;
         let imm = ctx.create_list(&queue)?;
@@ -66,25 +72,11 @@ impl Qwen4Model {
         let ple = PleStore::open(&st, &ple_prefix, &mult, &offsets, &vocab_sizes, 248044)?;
 
         let kv_stride = ceil_div(max_ctx.max(256), 256) * 256;
-        let qsa_count = cfg.n_layer / 4;
-        let mut qsa_kv = Vec::with_capacity(qsa_count);
-        for _ in 0..qsa_count {
-            qsa_kv.push(QsaKv {
-                k: ctx.alloc_device(2 * kv_stride * QSA_HEAD_DIM * 2)?,
-                v: ctx.alloc_device(2 * kv_stride * QSA_HEAD_DIM * 2)?,
-                ik: ctx.alloc_device(kv_stride * 128 * 2)?,
-                ck: ctx.alloc_device((kv_stride / 4 + 4) * 128 * 2)?,
-            });
-        }
-        let gdn_layers = cfg.n_layer - qsa_count;
-        let gdn_s = ctx.alloc_device(gdn_layers * GDN_V_HEADS * GDN_D * GDN_D * 4)?;
-        let gdn_cs = ctx.alloc_device(gdn_layers * 3 * GDN_QKV_DIM * 4)?;
-        let gdn_heads = ctx.alloc_device(gdn_layers * 4)?;
-        up.upload_to(&gdn_heads, &vec![0u8; gdn_layers * 4])?;
-
         let chunk_cap = 8192usize;
         let ps = PScratch::new(&ctx, chunk_cap)?;
-        let ds = DScratch::new(&ctx)?;
+        let bs = BScratch::new(&ctx, max_batch)?;
+        let kv_pool = PagedKvPool::new(&ctx, kv_stride, max_batch, cfg.n_layer / 4, kv_pool_gb)?;
+        let slots_buf = SlotStorage::new(&ctx, max_batch)?;
 
         let vision_enc = match cfg.vision {
             Some(vc) => Some(super::vision_enc::VisionEncoder::load(&ctx, &st, &vc)?),
@@ -96,7 +88,7 @@ impl Qwen4Model {
         let budget_total: usize = 14_600_000_000;
         if used_base >= budget_total {
             return Err(EngineError::new(format!(
-                "基础权重与 KV 显存 {used_base} 超出安全预算 {budget_total}"
+                "基础权重与 KV 池显存 {used_base} 超出安全预算 {budget_total}"
             )));
         }
         let budget_slots = (budget_total - used_base) / (N_LAYERS * INT6_SLAB_BYTES);
@@ -104,16 +96,26 @@ impl Qwen4Model {
             return Err(EngineError::new("可用显存不足以分配专家缓存槽"));
         }
         let slots_per_layer = expert_slots_per_layer(expert_cache_gb).min(budget_slots);
+        if slots_per_layer < max_batch * TOP_K {
+            return Err(EngineError::new(format!(
+                "专家缓存槽不足：{} 槽/层，低于 max_batch={} 所需并集上限 {} 槽/层；请调低 --kv-pool-gb 或 --max-batch",
+                slots_per_layer,
+                max_batch,
+                max_batch * TOP_K
+            )));
+        }
         let ecache = estore.create_decode_cache(&ctx, slots_per_layer)?;
 
-        let ple_conv = ctx.alloc_device(9 * HC_WIDTH * 4)?;
-        let h_ctrl = ctx.alloc_host(64)?;
-        let d_ctrl = ctx.alloc_device(64)?;
-        let h_rids = ctx.alloc_host(4096)?;
-        let h_rw = ctx.alloc_host(4096)?;
-        let h_logits = ctx.alloc_host(VOCAB * 2)?;
-        let h_embed = ctx.alloc_host(HC_WIDTH * 2)?;
+        let h_ctrl = ctx.alloc_host(max_batch * 64)?;
+        let d_ctrl = ctx.alloc_device(max_batch * 64)?;
+        let d_gdn_heads = ctx.alloc_device(max_batch * GDN_LAYERS * 4)?;
+        let h_gdn_heads = ctx.alloc_host(max_batch * GDN_LAYERS * 4)?;
+        let h_rids = ctx.alloc_host(N_LAYERS * max_batch * TOP_K * 4)?;
+        let h_rw = ctx.alloc_host(N_LAYERS * max_batch * TOP_K * 4)?;
+        let h_logits = ctx.alloc_host(max_batch * VOCAB * 2)?;
+        let h_embed = ctx.alloc_host(max_batch * HC_WIDTH * 2)?;
 
+        let slot_meta: Vec<SlotMeta> = (0..max_batch).map(|_| SlotMeta::default()).collect();
         let mut model = Self {
             ctx: ctx.clone(),
             queue,
@@ -123,46 +125,45 @@ impl Qwen4Model {
             weights,
             estore,
             ecache,
-            dgraph: None,
+            bgraph: None,
             ple,
             cfg,
             max_ctx: kv_stride,
-            kv_stride,
             block_topk: 512,
+            max_batch,
             ps,
-            ds,
-            gdn_s,
-            gdn_cs,
-            gdn_heads,
-            qsa_kv,
-            ple_conv,
+            bs,
+            kv_pool,
+            slots_buf,
+            slot_meta,
             h_ctrl,
             d_ctrl,
+            d_gdn_heads,
+            h_gdn_heads,
             h_rids,
             h_rw,
             h_logits,
             h_embed,
-            history: Vec::new(),
             last_hit_rate: 0.0,
             last_stats: super::StepStats::default(),
             prefill_wait_ms: 0.0,
             prefill_plan_ms: 0.0,
             vision_enc,
-            rope_delta: 0,
-            mrope_present: false,
             mrope_dev,
             mrope_host,
         };
         model.block_topk = (usize::try_from(model.cfg.indexer_top_k).unwrap_or(2048)) / BLOCK_SIZE;
-        model.dgraph = Some(super::dgraph::DecodeGraph::build(&model)?);
+        model.imm.zero(model.d_ctrl.addr(), model.d_ctrl.size())?;
+        model
+            .imm
+            .zero(model.d_gdn_heads.addr(), model.d_gdn_heads.size())?;
+        model.imm.exec_sync()?;
+        model.kv_pool.upload_ptable(&model.slot_meta, &model.imm)?;
+        model.bgraph = Some(super::batch_graph::BatchDecodeGraph::build(&model)?);
         Ok(model)
     }
 
-    /// 清空会话与循环状态。
-    ///
-    /// # Errors
-    /// GPU 状态清零失败时返回错误。
-    pub const fn has_vision(&self) -> bool {
+    pub(crate) const fn has_vision(&self) -> bool {
         self.vision_enc.is_some()
     }
 
@@ -190,67 +191,16 @@ impl Qwen4Model {
         Ok((prep.rel_pos, max_rel))
     }
 
-    pub(crate) const fn mrope_present(&self) -> bool {
-        self.mrope_present
-    }
-
     pub fn reset(&mut self) -> Result<(), EngineError> {
-        self.reset_internal()
-    }
-
-    /// 保存循环与 PLE 状态快照到主机内存。
-    ///
-    /// # Errors
-    /// GPU 回读失败时返回错误。
-    pub fn save_checkpoint(&mut self) -> Result<SessionCheckpoint, EngineError> {
-        let mut backup_gdn_s = vec![0u8; self.gdn_s.size()];
-        let mut backup_gdn_cs = vec![0u8; self.gdn_cs.size()];
-        let mut backup_gdn_heads = vec![0u8; self.gdn_heads.size()];
-        let mut backup_ple_conv = vec![0u8; self.ple_conv.size()];
-        self.read_dev_bytes(self.gdn_s.addr(), &mut backup_gdn_s)?;
-        self.read_dev_bytes(self.gdn_cs.addr(), &mut backup_gdn_cs)?;
-        self.read_dev_bytes(self.gdn_heads.addr(), &mut backup_gdn_heads)?;
-        self.read_dev_bytes(self.ple_conv.addr(), &mut backup_ple_conv)?;
-        Ok(SessionCheckpoint {
-            backup_gdn_s,
-            backup_gdn_cs,
-            backup_gdn_heads,
-            backup_ple_conv,
-            history: self.history.clone(),
-        })
-    }
-
-    /// 恢复循环与 PLE 状态快照（KV 原位由后续前向覆盖）。
-    ///
-    /// # Errors
-    /// GPU 上传失败时返回错误。
-    pub fn restore_checkpoint(&mut self, ck: &SessionCheckpoint) -> Result<(), EngineError> {
-        self.write_dev_bytes(self.gdn_s.addr(), &ck.backup_gdn_s)?;
-        self.write_dev_bytes(self.gdn_cs.addr(), &ck.backup_gdn_cs)?;
-        self.write_dev_bytes(self.gdn_heads.addr(), &ck.backup_gdn_heads)?;
-        self.write_dev_bytes(self.ple_conv.addr(), &ck.backup_ple_conv)?;
-        self.history = ck.history.clone();
+        for m in &mut self.slot_meta {
+            self.kv_pool.release_slot_pages(m)?;
+            m.clear_runtime();
+            m.page_ids.clear();
+        }
+        self.slots_buf.clear_all(&self.imm)?;
+        self.kv_pool.upload_ptable(&self.slot_meta, &self.imm)?;
+        self.last_hit_rate = 0.0;
+        self.last_stats = super::StepStats::default();
         Ok(())
-    }
-
-    pub(crate) fn read_dev_bytes(
-        &self,
-        src_addr: usize,
-        dst: &mut [u8],
-    ) -> Result<(), EngineError> {
-        let host = self.ctx.alloc_host(dst.len().max(256))?;
-        self.imm.copy(host.addr(), src_addr, dst.len())?;
-        self.imm.exec_sync()?;
-        let bytes = host.slice::<u8>()?;
-        dst.copy_from_slice(&bytes[..dst.len()]);
-        Ok(())
-    }
-
-    pub(crate) fn write_dev_bytes(
-        &mut self,
-        dst_addr: usize,
-        src: &[u8],
-    ) -> Result<(), EngineError> {
-        self.up.upload_addr(dst_addr, src)
     }
 }

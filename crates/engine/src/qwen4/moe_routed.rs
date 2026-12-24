@@ -1,4 +1,4 @@
-//! Decode 预录路由专家计算（INT6 group-64 融合 GEMV 与共享专家 GEMV）。
+//! Decode 批 MoE（多行路由/共享专家 GEMV 与按行 INT6 路由专家 GEMV）。
 
 use nihility_iq_kernels::qwen4::ops;
 use nihility_iq_ze::{KArg, ZeList};
@@ -9,27 +9,31 @@ use super::Qwen4Model;
 use super::types::*;
 
 impl Qwen4Model {
-    fn shared_decode(&self, list: &ZeList, layer: usize) -> Result<(), EngineError> {
+    fn shared_decode_batch(
+        &self,
+        list: &ZeList,
+        layer: usize,
+        rows: usize,
+    ) -> Result<(), EngineError> {
         let moe = &self.weights.layers[layer].moe;
         ops::gemv(
             list,
             &self.kt,
             moe.s_gu.addr(),
-            self.ds.x.addr(),
-            self.ds.sgu.addr(),
+            self.bs.x.addr(),
+            self.bs.sgu.addr(),
             2 * MOE_INTER,
             HIDDEN,
-            1,
+            rows,
         )?;
-        list.barrier()?;
         self.kt.launch(
             list,
             "niq_swiglu",
-            to_u32(ceil_div(MOE_INTER, 64), "swiglu grid 溢出")?,
+            to_u32(ceil_div(rows * MOE_INTER, 64), "swiglu grid 溢出")?,
             &[
-                KArg::Ptr(self.ds.sgu.addr()),
-                KArg::Ptr(self.ds.sh.addr()),
-                KArg::I32(to_i32(MOE_INTER)?),
+                KArg::Ptr(self.bs.sgu.addr()),
+                KArg::Ptr(self.bs.sh.addr()),
+                KArg::I32(to_i32(rows * MOE_INTER)?),
                 KArg::I32(to_i32(MOE_INTER)?),
             ],
         )?;
@@ -38,34 +42,38 @@ impl Qwen4Model {
             list,
             &self.kt,
             moe.s_down.addr(),
-            self.ds.sh.addr(),
-            self.ds.sout.addr(),
+            self.bs.sh.addr(),
+            self.bs.sout.addr(),
             HIDDEN,
             MOE_INTER,
-            1,
+            rows,
         )
         .map_err(EngineError::from)
     }
 
-    pub(crate) fn moe_front_record(
+    pub(crate) fn moe_front_batch(
         &self,
         list: &ZeList,
         layer: usize,
+        rows: usize,
         h_rids_ptr: usize,
         h_rw_ptr: usize,
     ) -> Result<(), EngineError> {
+        if !(1..=MAX_BATCH_LIMIT).contains(&rows) {
+            return Err(EngineError::new("MoE 批行数超出 1..4"));
+        }
         let moe = &self.weights.layers[layer].moe;
         list.barrier()?;
         self.kt.launch(
             list,
-            "moe_front_r1",
+            &format!("moe_front_r{rows}"),
             129,
             &[
                 KArg::Ptr(moe.w_router.addr()),
                 KArg::Ptr(moe.w_sgate.addr()),
-                KArg::Ptr(self.ds.x.addr()),
-                KArg::Ptr(self.ds.router_scores.addr()),
-                KArg::Ptr(self.ds.sg.addr()),
+                KArg::Ptr(self.bs.x.addr()),
+                KArg::Ptr(self.bs.router_scores.addr()),
+                KArg::Ptr(self.bs.sg.addr()),
                 KArg::Ptr(0),
                 KArg::I32(to_i32(HIDDEN)?),
                 KArg::I32(to_i32(N_EXPERTS)?),
@@ -75,77 +83,86 @@ impl Qwen4Model {
         self.kt.launch(
             list,
             "router_topk256",
-            1,
+            to_u32(rows, "router grid 溢出")?,
             &[
-                KArg::Ptr(self.ds.router_scores.addr()),
+                KArg::Ptr(self.bs.router_scores.addr()),
                 KArg::Ptr(h_rids_ptr),
                 KArg::Ptr(h_rw_ptr),
                 KArg::I32(to_i32(TOP_K)?),
                 KArg::I32(1),
-                KArg::Ptr(self.ds.moe_ids.addr()),
+                KArg::Ptr(self.bs.moe_ids.addr()),
             ],
         )?;
         list.barrier().map_err(EngineError::from)
     }
 
-    pub(crate) fn moe_routed_record(
+    pub(crate) fn moe_routed_batch(
         &self,
         list: &ZeList,
         layer: usize,
-        h_rw_ptr: usize,
+        rows: usize,
+        h_rw_layer_ptr: usize,
     ) -> Result<(), EngineError> {
-        self.shared_decode(list, layer)?;
+        self.shared_decode_batch(list, layer, rows)?;
         let descs_dev = self.ecache.descs_dev.addr();
         let lmap = self.ecache.slot_map_addr() + layer * N_EXPERTS * 4;
-        list.barrier()?;
-        self.kt.launch(
-            list,
-            "niq_moe_gu_int6",
-            to_u32(ceil_div(TOP_K * MOE_INTER, 4), "moe gu grid 溢出")?,
-            &[
-                KArg::Ptr(descs_dev),
-                KArg::Ptr(lmap),
-                KArg::Ptr(self.ds.moe_ids.addr()),
-                KArg::Ptr(self.ds.x.addr()),
-                KArg::Ptr(self.ds.moe_h.addr()),
-                KArg::I32(to_i32(TOP_K)?),
-                KArg::I32(to_i32(MOE_INTER)?),
-                KArg::I32(to_i32(HIDDEN)?),
-            ],
-        )?;
-        list.barrier()?;
-        self.kt.launch(
-            list,
-            "niq_moe_down_int6",
-            to_u32(ceil_div(TOP_K * HIDDEN, 4), "moe dn grid 溢出")?,
-            &[
-                KArg::Ptr(descs_dev),
-                KArg::Ptr(lmap),
-                KArg::Ptr(self.ds.moe_ids.addr()),
-                KArg::Ptr(self.ds.moe_h.addr()),
-                KArg::Ptr(self.ds.down_acc.addr()),
-                KArg::I32(to_i32(TOP_K)?),
-                KArg::I32(to_i32(HIDDEN)?),
-                KArg::I32(to_i32(MOE_INTER)?),
-            ],
-        )?;
-        list.barrier()?;
-        self.kt.launch(
-            list,
-            "moe_accum",
-            8,
-            &[
-                KArg::Ptr(self.ds.down_acc.addr()),
-                KArg::Ptr(0),
-                KArg::Ptr(0),
-                KArg::Ptr(h_rw_ptr),
-                KArg::Ptr(self.ds.sout.addr()),
-                KArg::Ptr(self.ds.sg.addr()),
-                KArg::Ptr(self.ds.moe_y.addr()),
-                KArg::I32(to_i32(TOP_K)?),
-                KArg::I32(to_i32(HIDDEN)?),
-            ],
-        )?;
-        list.barrier().map_err(EngineError::from)
+        for r in 0..rows {
+            let moe_ids_ptr = self.bs.moe_ids.offset_addr(r * TOP_K * 4);
+            let x_ptr = self.bs.x.offset_addr(r * HIDDEN * 2);
+            let h_ptr = self.bs.moe_h.offset_addr(r * TOP_K * MOE_INTER * 2);
+            let down_ptr = self.bs.down_acc.offset_addr(r * TOP_K * HIDDEN * 4);
+            let rw_ptr = h_rw_layer_ptr + r * TOP_K * 4;
+            list.barrier()?;
+            self.kt.launch(
+                list,
+                "niq_moe_gu_int6",
+                to_u32(ceil_div(TOP_K * MOE_INTER, 4), "moe gu grid 溢出")?,
+                &[
+                    KArg::Ptr(descs_dev),
+                    KArg::Ptr(lmap),
+                    KArg::Ptr(moe_ids_ptr),
+                    KArg::Ptr(x_ptr),
+                    KArg::Ptr(h_ptr),
+                    KArg::I32(to_i32(TOP_K)?),
+                    KArg::I32(to_i32(MOE_INTER)?),
+                    KArg::I32(to_i32(HIDDEN)?),
+                ],
+            )?;
+            list.barrier()?;
+            self.kt.launch(
+                list,
+                "niq_moe_down_int6",
+                to_u32(ceil_div(TOP_K * HIDDEN, 4), "moe dn grid 溢出")?,
+                &[
+                    KArg::Ptr(descs_dev),
+                    KArg::Ptr(lmap),
+                    KArg::Ptr(moe_ids_ptr),
+                    KArg::Ptr(h_ptr),
+                    KArg::Ptr(down_ptr),
+                    KArg::I32(to_i32(TOP_K)?),
+                    KArg::I32(to_i32(HIDDEN)?),
+                    KArg::I32(to_i32(MOE_INTER)?),
+                ],
+            )?;
+            list.barrier()?;
+            self.kt.launch(
+                list,
+                "moe_accum",
+                8,
+                &[
+                    KArg::Ptr(down_ptr),
+                    KArg::Ptr(0),
+                    KArg::Ptr(0),
+                    KArg::Ptr(rw_ptr),
+                    KArg::Ptr(self.bs.sout.offset_addr(r * HIDDEN * 2)),
+                    KArg::Ptr(self.bs.sg.offset_addr(r * 2)),
+                    KArg::Ptr(self.bs.moe_out.offset_addr(r * HIDDEN * 2)),
+                    KArg::I32(to_i32(TOP_K)?),
+                    KArg::I32(to_i32(HIDDEN)?),
+                ],
+            )?;
+            list.barrier()?;
+        }
+        Ok(())
     }
 }

@@ -1,13 +1,15 @@
 //! `niq` 命令行入口。
 
+mod bench;
 mod commands;
 mod error;
 mod model_dl;
 mod runtime_dl;
 mod server;
 
+use bench::BenchArgs;
 use clap::{Parser, Subcommand};
-use commands::{BenchArgs, ChatArgs, ModelArgs};
+use commands::{ChatArgs, ModelArgs};
 use error::AppError;
 use nihility_iq_engine::sampler::SampleParams;
 use std::io;
@@ -128,6 +130,12 @@ enum Command {
         /// 解码 token 数
         #[arg(long, default_value_t = 64)]
         tg: usize,
+        /// 并发请求批大小
+        #[arg(long, default_value_t = 1)]
+        batch: usize,
+        /// prefill 分块 token 数
+        #[arg(long, default_value_t = 8192)]
+        prefill_chunk: usize,
     },
 }
 
@@ -265,7 +273,19 @@ fn run() -> Result<(), AppError> {
             images,
             reasoning_effort,
         }),
-        Command::Bench { model, pp, tg } => commands::bench(&BenchArgs { model, pp, tg }),
+        Command::Bench {
+            model,
+            pp,
+            tg,
+            batch,
+            prefill_chunk,
+        } => bench::bench(&BenchArgs {
+            model,
+            pp,
+            tg,
+            batch,
+            prefill_chunk,
+        }),
         Command::Serve {
             model,
             host,

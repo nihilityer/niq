@@ -728,6 +728,7 @@ dependencies = [
  "nihility-iq-ze",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
 ]
 

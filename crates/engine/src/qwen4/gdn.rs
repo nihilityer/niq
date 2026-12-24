@@ -1,4 +1,4 @@
-//! `Gated DeltaNet`（GDN）前向（decode ESIMD 与 prefill XMX chunk scan）。
+//! Gated DeltaNet（GDN）前向（批内按行 decode ESIMD 与 prefill XMX chunk scan）。
 
 use crate::error::EngineError;
 use nihility_iq_ze::{KArg, ZeList};
@@ -11,41 +11,38 @@ use nihility_iq_kernels::qwen4::ops;
 const SCALE_GDN: f32 = 0.088_388_35;
 
 impl Qwen4Model {
-    pub(crate) fn gdn_decode(&self, list: &ZeList, layer: usize) -> Result<(), EngineError> {
+    #[allow(clippy::too_many_arguments, reason = "GDN 行内核缓冲指针")]
+    pub(crate) fn gdn_decode_row(
+        &self,
+        list: &ZeList,
+        layer: usize,
+        gdn_s_slot_base: usize,
+        gdn_cs_slot_base: usize,
+        head_ptr: usize,
+        lin_all_row: usize,
+        gdn_out_row: usize,
+    ) -> Result<(), EngineError> {
         let gw = self.weights.layers[layer]
             .gdn
             .as_ref()
             .ok_or_else(|| EngineError::new("GDN 层权重缺失"))?;
         let gi = gdn_index(layer);
-        let s_addr = self.gdn_s.offset_addr(gi * GDN_V_HEADS * GDN_D * GDN_D * 4);
-        let cs_addr = self.gdn_cs.offset_addr(gi * 3 * GDN_QKV_DIM * 4);
-        let head_ptr = self.gdn_heads.offset_addr(gi * 4);
+        let s_addr = gdn_s_slot_base + gi * GDN_S_LAYER_BYTES;
+        let cs_addr = gdn_cs_slot_base + gi * GDN_CS_LAYER_BYTES;
 
-        ops::gemv(
-            list,
-            &self.kt,
-            gw.w_lin.addr(),
-            self.ds.x.addr(),
-            self.ds.lin_all.addr(),
-            GDN_ALL_DIM,
-            HIDDEN,
-            1,
-        )?;
-
-        list.barrier()?;
         self.kt.launch(
             list,
             "gdn_dec",
             32,
             &[
-                KArg::Ptr(self.ds.lin_all.addr()),
+                KArg::Ptr(lin_all_row),
                 KArg::Ptr(gw.conv_w.addr()),
                 KArg::Ptr(gw.norm_w.addr()),
                 KArg::Ptr(gw.a_log.addr()),
                 KArg::Ptr(gw.dt_bias.addr()),
                 KArg::Ptr(s_addr),
                 KArg::Ptr(cs_addr),
-                KArg::Ptr(self.ds.gdn_out.addr()),
+                KArg::Ptr(gdn_out_row),
                 KArg::I32(0),
                 KArg::Ptr(head_ptr),
                 KArg::I32(to_i32(GDN_Q_HEADS)?),
@@ -61,28 +58,17 @@ impl Qwen4Model {
             "gdn_commit",
             16,
             &[
-                KArg::Ptr(self.ds.lin_all.addr()),
+                KArg::Ptr(lin_all_row),
                 KArg::Ptr(cs_addr),
                 KArg::I32(0),
                 KArg::Ptr(head_ptr),
                 KArg::I32(to_i32(GDN_QKV_DIM)?),
             ],
         )?;
-        list.barrier()?;
-
-        ops::gemv(
-            list,
-            &self.kt,
-            gw.w_out.addr(),
-            self.ds.gdn_out.addr(),
-            self.ds.block_out.addr(),
-            HIDDEN,
-            GDN_V_HEADS * GDN_D,
-            1,
-        )
-        .map_err(EngineError::from)
+        list.barrier().map_err(EngineError::from)
     }
 
+    #[allow(clippy::too_many_arguments, reason = "GDN 槽位状态与形状参数")]
     pub(crate) fn gdn_prefill(
         &self,
         list: &ZeList,
@@ -90,14 +76,16 @@ impl Qwen4Model {
         start_pos: usize,
         count: usize,
         m_pad: usize,
+        gdn_s_slot_base: usize,
+        gdn_cs_slot_base: usize,
     ) -> Result<(), EngineError> {
         let gw = self.weights.layers[layer]
             .gdn
             .as_ref()
             .ok_or_else(|| EngineError::new("GDN 层权重缺失"))?;
         let gi = gdn_index(layer);
-        let s_addr = self.gdn_s.offset_addr(gi * GDN_V_HEADS * GDN_D * GDN_D * 4);
-        let cs_addr = self.gdn_cs.offset_addr(gi * 3 * GDN_QKV_DIM * 4);
+        let s_addr = gdn_s_slot_base + gi * GDN_S_LAYER_BYTES;
+        let cs_addr = gdn_cs_slot_base + gi * GDN_CS_LAYER_BYTES;
 
         ops::gemm_nt(
             list,

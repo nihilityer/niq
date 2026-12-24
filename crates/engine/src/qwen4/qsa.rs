@@ -1,4 +1,4 @@
-//! QSA 稀疏注意力层前向（decode L0 内核与 prefill XMX SDPA）。
+//! QSA 稀疏注意力层前向（分页池 KV/indexer 与物理块表 SDPA）。
 
 use crate::error::EngineError;
 use nihility_iq_ze::{KArg, ZeList};
@@ -9,100 +9,103 @@ use super::types::*;
 use nihility_iq_kernels::qwen4::ops;
 
 impl Qwen4Model {
-    pub(crate) fn qsa_decode(
+    pub(crate) fn qsa_decode_row_record(
         &self,
         list: &ZeList,
         layer: usize,
-        pos: usize,
-        ctrl_addr: usize,
+        row: usize,
+        sparse: bool,
     ) -> Result<(), EngineError> {
         let qw = self.weights.layers[layer]
             .qsa
             .as_ref()
             .ok_or_else(|| EngineError::new("QSA 层权重缺失"))?;
-        let qk = &self.qsa_kv[qsa_index(layer)];
+        let qi = qsa_index(layer);
+        let k_pool = self.kv_pool.k_addr(qi);
+        let v_pool = self.kv_pool.v_addr(qi);
+        let ik_pool = self.kv_pool.ik_addr(qi);
+        let ck_pool = self.kv_pool.ck_addr(qi);
+        let pool_tokens = self.kv_pool.pool_tokens;
         let theta = self.cfg.rope_theta;
         let eps = self.cfg.rms_eps;
 
-        ops::gemv(
-            list,
-            &self.kt,
-            qw.w_qkv.addr(),
-            self.ds.x.addr(),
-            self.ds.full_qkv.addr(),
-            QSA_QKV_ROWS,
-            HIDDEN,
-            1,
-        )?;
-        ops::gemv(
-            list,
-            &self.kt,
-            qw.w_idx.addr(),
-            self.ds.x.addr(),
-            self.ds.iqk.addr(),
-            IDX_ROWS,
-            HIDDEN,
-            1,
-        )?;
+        let full_qkv_row = self.bs.full_qkv.offset_addr(row * QSA_QKV_ROWS * 2);
+        let q_row = self.bs.q.offset_addr(row * QSA_Q_DIM * 2);
+        let z_row = self.bs.z.offset_addr(row * QSA_Q_DIM * 2);
+        let idx_qk_row = self.bs.idx_qk.offset_addr(row * IDX_ROWS * 2);
+        let iq_row = self.bs.iq.offset_addr(row * IDX_Q_DIM * 2);
+        let attn_out_row = self.bs.attn_out.offset_addr(row * QSA_Q_DIM * 2);
+        let partials_row = self
+            .bs
+            .partials
+            .offset_addr(row * QSA_Q_HEADS * SDPA_SPLIT * PART_STRIDE * 4);
+        let scores_row = self.bs.scores.offset_addr(row * SCORE_STRIDE * 4);
+        let wg_hist_row = self.bs.wg_hist.offset_addr(row * 64 * 256 * 2);
+        let ab_log_row = self.bs.ab_log.offset_addr(row * (BLOCK_TOPK + 4) * 4);
+        let ab_phys_row = self.bs.ab_phys.offset_addr(row * (BLOCK_TOPK + 4) * 4);
+        let ctrl = self.d_ctrl.offset_addr(row * 64);
+        let ptable = self.kv_pool.ptable_row_addr(row);
 
-        list.barrier()?;
         self.kt.launch(
             list,
-            "qsa_prep_ck",
-            1,
+            "niq_qsa_pre_prep",
+            to_u32(QSA_Q_HEADS + QSA_KV_HEADS, "QSA prep grid 溢出")?,
             &[
-                KArg::Ptr(self.ds.iqk.addr()),
-                KArg::Ptr(qw.idx_q_norm.addr()),
-                KArg::Ptr(qw.idx_k_norm.addr()),
-                KArg::Ptr(qk.ik.addr()),
-                KArg::Ptr(qk.ck.addr()),
-                KArg::Ptr(self.ds.iq.addr()),
-                KArg::Ptr(ctrl_addr),
-                KArg::I32(1),
-                KArg::F32(theta),
-                KArg::I32(0),
-            ],
-        )?;
-        list.barrier()?;
-        self.kt.launch(
-            list,
-            "qgkv_ext_bf16",
-            18,
-            &[
-                KArg::Ptr(self.ds.full_qkv.addr()),
+                KArg::Ptr(full_qkv_row),
                 KArg::Ptr(qw.q_norm.addr()),
                 KArg::Ptr(qw.k_norm.addr()),
-                KArg::Ptr(self.ds.q.addr()),
-                KArg::Ptr(self.ds.z.addr()),
-                KArg::Ptr(qk.k.addr()),
-                KArg::Ptr(qk.v.addr()),
-                KArg::Ptr(ctrl_addr),
+                KArg::Ptr(q_row),
+                KArg::Ptr(z_row),
+                KArg::Ptr(k_pool),
+                KArg::Ptr(v_pool),
+                KArg::Ptr(ctrl),
+                KArg::Ptr(0),
+                KArg::Ptr(ptable),
+                KArg::I32(1),
                 KArg::I32(to_i32(QSA_Q_HEADS)?),
                 KArg::I32(to_i32(QSA_KV_HEADS)?),
                 KArg::I32(to_i32(QSA_HEAD_DIM)?),
                 KArg::I32(to_i32(QSA_ROPE_DIM)?),
-                KArg::I32(to_i32(self.kv_stride)?),
+                KArg::I32(to_i32(pool_tokens)?),
+                KArg::I32(to_i32(QSA_QKV_ROWS)?),
                 KArg::F32(theta),
                 KArg::F32(eps),
             ],
         )?;
         list.barrier()?;
+        self.kt.launch(
+            list,
+            "niq_qsa_idx_pre",
+            1,
+            &[
+                KArg::Ptr(idx_qk_row),
+                KArg::Ptr(qw.idx_q_norm.addr()),
+                KArg::Ptr(qw.idx_k_norm.addr()),
+                KArg::Ptr(ik_pool),
+                KArg::Ptr(ck_pool),
+                KArg::Ptr(iq_row),
+                KArg::Ptr(ctrl),
+                KArg::Ptr(ptable),
+                KArg::Ptr(0),
+                KArg::I32(1),
+                KArg::I32(to_i32(IDX_ROWS)?),
+                KArg::F32(theta),
+            ],
+        )?;
+        list.barrier()?;
 
-        let n_complete = (pos + 1) / BLOCK_SIZE;
-        let sparse = n_complete > self.block_topk;
-        let (ab_ptr, ab_stride) = if sparse {
+        if sparse {
             self.kt.launch(
                 list,
-                "qsa_score_hist",
+                "niq_qsa_score_paged",
                 64,
                 &[
-                    KArg::Ptr(self.ds.iq.addr()),
-                    KArg::Ptr(qk.ck.addr()),
-                    KArg::Ptr(self.ds.scores.addr()),
-                    KArg::Ptr(self.ds.wg_hist.addr()),
-                    KArg::Ptr(ctrl_addr),
-                    KArg::I32(1),
-                    KArg::I32(to_i32(SCORE_STRIDE)?),
+                    KArg::Ptr(iq_row),
+                    KArg::Ptr(ck_pool),
+                    KArg::Ptr(scores_row),
+                    KArg::Ptr(wg_hist_row),
+                    KArg::Ptr(ctrl),
+                    KArg::Ptr(ptable),
                     KArg::I32(to_i32(self.block_topk)?),
                     KArg::I32(64),
                 ],
@@ -113,42 +116,51 @@ impl Qwen4Model {
                 "qsa_sel_topk",
                 1,
                 &[
-                    KArg::Ptr(self.ds.scores.addr()),
-                    KArg::Ptr(self.ds.wg_hist.addr()),
-                    KArg::Ptr(self.ds.ab.addr()),
-                    KArg::Ptr(ctrl_addr),
+                    KArg::Ptr(scores_row),
+                    KArg::Ptr(wg_hist_row),
+                    KArg::Ptr(ab_log_row),
+                    KArg::Ptr(ctrl),
                     KArg::I32(to_i32(SCORE_STRIDE)?),
                     KArg::I32(to_i32(self.block_topk)?),
                     KArg::I32(64),
                 ],
             )?;
             list.barrier()?;
-            (self.ds.ab.addr(), BLOCK_TOPK + 4)
-        } else {
-            (0, 0)
-        };
+        }
 
         self.kt.launch(
             list,
-            "qsa_sdpa_p1",
-            u32::try_from(QSA_KV_HEADS * SDPA_SPLIT)
-                .map_err(|_| EngineError::new("SDPA grid 溢出"))?,
+            "niq_qsa_decode_map",
+            1,
             &[
-                KArg::Ptr(self.ds.q.addr()),
-                KArg::Ptr(qk.k.addr()),
-                KArg::Ptr(qk.v.addr()),
-                KArg::Ptr(self.ds.partials.addr()),
-                KArg::Ptr(ab_ptr),
+                KArg::Ptr(if sparse { ab_log_row } else { 0 }),
+                KArg::Ptr(ptable),
+                KArg::Ptr(ctrl),
+                KArg::Ptr(ab_phys_row),
+                KArg::I32(to_i32(self.block_topk)?),
+            ],
+        )?;
+        list.barrier()?;
+        self.kt.launch(
+            list,
+            "qsa_sdpa_p1",
+            to_u32(QSA_KV_HEADS * SDPA_SPLIT, "SDPA grid 溢出")?,
+            &[
+                KArg::Ptr(q_row),
+                KArg::Ptr(k_pool),
+                KArg::Ptr(v_pool),
+                KArg::Ptr(partials_row),
+                KArg::Ptr(ab_phys_row),
                 KArg::Ptr(0),
-                KArg::Ptr(ctrl_addr),
+                KArg::Ptr(ctrl),
                 KArg::I32(1),
                 KArg::I32(to_i32(QSA_Q_HEADS)?),
                 KArg::I32(to_i32(QSA_KV_HEADS)?),
-                KArg::I32(to_i32(self.kv_stride)?),
+                KArg::I32(to_i32(pool_tokens)?),
                 KArg::I32(to_i32(SDPA_SPLIT)?),
                 KArg::I32(0),
                 KArg::I32(to_i32(self.block_topk)?),
-                KArg::I32(to_i32(ab_stride)?),
+                KArg::I32(to_i32(BLOCK_TOPK + 4)?),
                 KArg::I32(-1),
                 KArg::F32(0.0625),
             ],
@@ -157,31 +169,20 @@ impl Qwen4Model {
         self.kt.launch(
             list,
             "qsa_sdpa_merge",
-            u32::try_from(QSA_Q_HEADS).map_err(|_| EngineError::new("merge grid 溢出"))?,
+            to_u32(QSA_Q_HEADS, "merge grid 溢出")?,
             &[
-                KArg::Ptr(self.ds.partials.addr()),
-                KArg::Ptr(self.ds.z.addr()),
-                KArg::Ptr(self.ds.attn_out.addr()),
+                KArg::Ptr(partials_row),
+                KArg::Ptr(z_row),
+                KArg::Ptr(attn_out_row),
                 KArg::I32(1),
                 KArg::I32(to_i32(QSA_Q_HEADS)?),
                 KArg::I32(to_i32(SDPA_SPLIT)?),
             ],
         )?;
-        list.barrier()?;
-
-        ops::gemv(
-            list,
-            &self.kt,
-            qw.w_o.addr(),
-            self.ds.attn_out.addr(),
-            self.ds.block_out.addr(),
-            HIDDEN,
-            QSA_Q_DIM,
-            1,
-        )
-        .map_err(EngineError::from)
+        list.barrier().map_err(EngineError::from)
     }
 
+    #[allow(clippy::too_many_arguments, reason = "分页 QSA 缓冲与控制指针")]
     pub(crate) fn qsa_prefill(
         &self,
         list: &ZeList,
@@ -189,13 +190,20 @@ impl Qwen4Model {
         start_pos: usize,
         count: usize,
         m_pad: usize,
+        ctrl_addr: usize,
+        ptable_addr: usize,
         pos3_addr: usize,
     ) -> Result<(), EngineError> {
         let qw = self.weights.layers[layer]
             .qsa
             .as_ref()
             .ok_or_else(|| EngineError::new("QSA 层权重缺失"))?;
-        let qk = &self.qsa_kv[qsa_index(layer)];
+        let qi = qsa_index(layer);
+        let k_pool = self.kv_pool.k_addr(qi);
+        let v_pool = self.kv_pool.v_addr(qi);
+        let ik_pool = self.kv_pool.ik_addr(qi);
+        let ck_pool = self.kv_pool.ck_addr(qi);
+        let pool_tokens = self.kv_pool.pool_tokens;
         let theta = self.cfg.rope_theta;
         let eps = self.cfg.rms_eps;
 
@@ -224,47 +232,47 @@ impl Qwen4Model {
         self.kt.launch(
             list,
             "niq_qsa_pre_prep",
-            u32::try_from(count * (QSA_Q_HEADS + QSA_KV_HEADS))
-                .map_err(|_| EngineError::new("QSA prep grid 溢出"))?,
+            to_u32(count * (QSA_Q_HEADS + QSA_KV_HEADS), "QSA prep grid 溢出")?,
             &[
                 KArg::Ptr(self.ps.full_qkv_addr()),
                 KArg::Ptr(qw.q_norm.addr()),
                 KArg::Ptr(qw.k_norm.addr()),
                 KArg::Ptr(self.ps.q_addr()),
                 KArg::Ptr(self.ps.gate_z_addr()),
-                KArg::Ptr(qk.k.addr()),
-                KArg::Ptr(qk.v.addr()),
-                KArg::I32(to_i32(start_pos)?),
+                KArg::Ptr(k_pool),
+                KArg::Ptr(v_pool),
+                KArg::Ptr(ctrl_addr),
+                KArg::Ptr(pos3_addr),
+                KArg::Ptr(ptable_addr),
                 KArg::I32(to_i32(count)?),
                 KArg::I32(to_i32(QSA_Q_HEADS)?),
                 KArg::I32(to_i32(QSA_KV_HEADS)?),
                 KArg::I32(to_i32(QSA_HEAD_DIM)?),
                 KArg::I32(to_i32(QSA_ROPE_DIM)?),
-                KArg::I32(to_i32(self.kv_stride)?),
+                KArg::I32(to_i32(pool_tokens)?),
+                KArg::I32(to_i32(QSA_QKV_ROWS)?),
                 KArg::F32(theta),
                 KArg::F32(eps),
-                KArg::I32(to_i32(QSA_QKV_ROWS)?),
-                KArg::Ptr(pos3_addr),
             ],
         )?;
         list.barrier()?;
         self.kt.launch(
             list,
             "niq_qsa_idx_pre",
-            u32::try_from(count).map_err(|_| EngineError::new("indexer prep grid 溢出"))?,
+            to_u32(count, "indexer prep grid 溢出")?,
             &[
                 KArg::Ptr(self.ps.idx_qk_addr()),
                 KArg::Ptr(qw.idx_q_norm.addr()),
                 KArg::Ptr(qw.idx_k_norm.addr()),
-                KArg::Ptr(qk.ik.addr()),
-                KArg::Ptr(qk.ck.addr()),
+                KArg::Ptr(ik_pool),
+                KArg::Ptr(ck_pool),
                 KArg::Ptr(self.ps.idx_q_addr()),
-                KArg::I32(to_i32(start_pos)?),
+                KArg::Ptr(ctrl_addr),
+                KArg::Ptr(ptable_addr),
+                KArg::Ptr(pos3_addr),
                 KArg::I32(to_i32(count)?),
                 KArg::I32(to_i32(IDX_N_PAD)?),
                 KArg::F32(theta),
-                KArg::I32(0),
-                KArg::Ptr(pos3_addr),
             ],
         )?;
         list.barrier()?;
@@ -274,11 +282,12 @@ impl Qwen4Model {
         self.kt.launch(
             list,
             "niq_qsa_bscore",
-            u32::try_from(count * gpr).map_err(|_| EngineError::new("QSA 块打分 grid 溢出"))?,
+            to_u32(count * gpr, "QSA 块打分 grid 溢出")?,
             &[
                 KArg::Ptr(self.ps.idx_q_addr()),
-                KArg::Ptr(qk.ck.addr()),
+                KArg::Ptr(ck_pool),
                 KArg::Ptr(self.ps.scores_addr()),
+                KArg::Ptr(ptable_addr),
                 KArg::I32(to_i32(start_pos)?),
                 KArg::I32(to_i32(SCORE_STRIDE)?),
                 KArg::I32(to_i32(gpr)?),
@@ -288,7 +297,7 @@ impl Qwen4Model {
         self.kt.launch(
             list,
             "niq_qsa_topk",
-            u32::try_from(count).map_err(|_| EngineError::new("QSA topk grid 溢出"))?,
+            to_u32(count, "QSA topk grid 溢出")?,
             &[
                 KArg::Ptr(self.ps.scores_addr()),
                 KArg::Ptr(self.ps.ab_blocks_addr()),
@@ -300,27 +309,41 @@ impl Qwen4Model {
             ],
         )?;
         list.barrier()?;
-
         self.kt.launch(
             list,
-            "sdpa_pre_qsa_g8",
-            u32::try_from(count * (QSA_Q_HEADS / 8))
-                .map_err(|_| EngineError::new("QSA prefill SDPA grid 溢出"))?,
+            "niq_qsa_pre_map",
+            to_u32(count, "QSA 块映射 grid 溢出")?,
+            &[
+                KArg::Ptr(self.ps.ab_blocks_addr()),
+                KArg::Ptr(ptable_addr),
+                KArg::Ptr(self.ps.ab_phys.addr()),
+                KArg::Ptr(self.ps.valid_counts.addr()),
+                KArg::Ptr(self.ps.tail_phys_base.addr()),
+                KArg::I32(to_i32(start_pos)?),
+                KArg::I32(to_i32(count)?),
+                KArg::I32(to_i32(self.block_topk)?),
+                KArg::I32(to_i32(BLOCK_TOPK + 4)?),
+            ],
+        )?;
+        list.barrier()?;
+        self.kt.launch(
+            list,
+            "niq_sdpa_pre_paged",
+            to_u32(count * (QSA_Q_HEADS / 8), "QSA prefill SDPA grid 溢出")?,
             &[
                 KArg::Ptr(self.ps.q_addr()),
-                KArg::Ptr(qk.k.addr()),
-                KArg::Ptr(qk.v.addr()),
-                KArg::Ptr(0),
-                KArg::Ptr(0),
+                KArg::Ptr(k_pool),
+                KArg::Ptr(v_pool),
                 KArg::Ptr(self.ps.gate_z_addr()),
                 KArg::Ptr(self.ps.attn_out_addr()),
-                KArg::Ptr(self.ps.ab_blocks_addr()),
-                KArg::Ptr(0),
+                KArg::Ptr(self.ps.ab_phys.addr()),
+                KArg::Ptr(self.ps.valid_counts.addr()),
+                KArg::Ptr(self.ps.tail_phys_base.addr()),
                 KArg::I32(to_i32(BLOCK_TOPK + 4)?),
                 KArg::I32(to_i32(count)?),
                 KArg::I32(to_i32(QSA_Q_HEADS)?),
                 KArg::I32(to_i32(QSA_KV_HEADS)?),
-                KArg::I32(to_i32(self.kv_stride)?),
+                KArg::I32(to_i32(pool_tokens)?),
                 KArg::I32(to_i32(start_pos)?),
                 KArg::I32(to_i32(self.block_topk)?),
                 KArg::F32(0.0625),

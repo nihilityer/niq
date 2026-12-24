@@ -1,0 +1,184 @@
+//! 调度任务与单行采样输出状态机。
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc;
+
+use crate::engine::{EngineEvent, FinishReason, OwnedMmData};
+use crate::sampler::{SampleParams, Sampler};
+use crate::tokenizer::{StreamDecoder, Tokenizer};
+
+#[derive(Debug, Clone, Copy)]
+pub struct SpecialIds {
+    pub think_start: u32,
+    pub think_end: u32,
+    pub eos: u32,
+    pub pad: u32,
+    pub eot: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobPhase {
+    Pending,
+    Prefill,
+    Decode,
+}
+
+pub struct RowOutputState {
+    sampler: Sampler,
+    decoder: StreamDecoder,
+    content_all: String,
+    in_think: bool,
+    pub completion_tokens: usize,
+    pub pending_next: u32,
+    max_new: usize,
+    stop: Vec<String>,
+    ids: SpecialIds,
+}
+
+impl std::fmt::Debug for RowOutputState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RowOutputState")
+            .field("completion_tokens", &self.completion_tokens)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RowOutputState {
+    pub fn new(
+        sample: SampleParams,
+        seed: u64,
+        last_prompt_tok: u32,
+        stop: Vec<String>,
+        max_new: usize,
+        ids: SpecialIds,
+    ) -> Self {
+        Self {
+            sampler: Sampler::new(sample, seed),
+            decoder: StreamDecoder::new(),
+            content_all: String::new(),
+            in_think: last_prompt_tok == ids.think_start,
+            completion_tokens: 0,
+            pending_next: 0,
+            max_new: max_new.max(1),
+            stop,
+            ids,
+        }
+    }
+
+    pub fn consume_logits(
+        &mut self,
+        logits: &[f32],
+        tok: &Tokenizer,
+        out: &mpsc::Sender<EngineEvent>,
+    ) -> Option<FinishReason> {
+        self.pending_next = self.sampler.sample(logits);
+        self.process_pending(tok, out)
+    }
+
+    fn emit_text(&self, out: &mpsc::Sender<EngineEvent>, text: String, reasoning: bool) -> bool {
+        out.send(EngineEvent::Text { text, reasoning }).is_ok()
+    }
+
+    fn process_pending(
+        &mut self,
+        tok: &Tokenizer,
+        out: &mpsc::Sender<EngineEvent>,
+    ) -> Option<FinishReason> {
+        if self.completion_tokens >= self.max_new {
+            let tail = self.decoder.flush();
+            if !tail.is_empty() {
+                let _ = self.emit_text(out, tail, self.in_think);
+            }
+            return Some(FinishReason::Length);
+        }
+        let tok_id = self.pending_next;
+        self.completion_tokens += 1;
+        if tok_id == self.ids.eos || tok_id == self.ids.pad || tok_id == self.ids.eot {
+            return Some(FinishReason::Stop);
+        }
+        if tok_id == self.ids.think_start || tok_id == self.ids.think_end {
+            let tail = self.decoder.flush();
+            if !tail.is_empty() && !self.emit_text(out, tail, self.in_think) {
+                return Some(FinishReason::Cancelled);
+            }
+            self.in_think = tok_id == self.ids.think_start;
+            return None;
+        }
+
+        let raw = tok.decode_bytes(&[tok_id], true);
+        let piece = self.decoder.push(&raw);
+        if !self.in_think && !piece.is_empty() {
+            let cand = format!("{}{}", self.content_all, piece);
+            let found = self
+                .stop
+                .iter()
+                .filter(|s| !s.is_empty())
+                .filter_map(|s| cand.find(s.as_str()))
+                .min();
+            if let Some(pos) = found {
+                let base_len = self.content_all.len();
+                let keep = pos.saturating_sub(base_len).min(piece.len());
+                let keep_floor = (0..=keep)
+                    .rev()
+                    .find(|i| piece.is_char_boundary(*i))
+                    .unwrap_or(0);
+                let prefix = &piece[..keep_floor];
+                if !prefix.is_empty() && !self.emit_text(out, prefix.to_owned(), false) {
+                    return Some(FinishReason::Cancelled);
+                }
+                return Some(FinishReason::Stop);
+            }
+            self.content_all.push_str(&piece);
+        }
+        if !piece.is_empty() && !self.emit_text(out, piece, self.in_think) {
+            return Some(FinishReason::Cancelled);
+        }
+        None
+    }
+}
+
+pub struct Job {
+    pub id: u64,
+    pub prompt: Vec<u32>,
+    pub mm: Option<OwnedMmData>,
+    pub cancel: Arc<AtomicBool>,
+    pub out: mpsc::Sender<EngineEvent>,
+    pub phase: JobPhase,
+    pub slot: usize,
+    pub cached_prefix: usize,
+    pub prefill_ms: f64,
+    pub decode_ms: f64,
+    pub finish: Option<FinishReason>,
+    pub error: Option<String>,
+    pub state: RowOutputState,
+}
+
+impl std::fmt::Debug for Job {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Job")
+            .field("id", &self.id)
+            .field("phase", &self.phase)
+            .field("slot", &self.slot)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Job {
+    pub const fn summary(&self, finish: FinishReason) -> crate::engine::GenSummary {
+        crate::engine::GenSummary {
+            prompt_tokens: self.prompt.len(),
+            completion_tokens: self.state.completion_tokens,
+            cached_prefix_tokens: self.cached_prefix,
+            prefill_ms: self.prefill_ms,
+            decode_ms: self.decode_ms,
+            finish_reason: finish,
+        }
+    }
+
+    pub fn should_stop(&self) -> bool {
+        self.finish.is_some()
+            || self.error.is_some()
+            || self.cancel.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}

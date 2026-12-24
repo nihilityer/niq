@@ -37,6 +37,14 @@ pub const PART_STRIDE: usize = 272;
 
 pub const VOCAB: usize = 248320;
 
+pub const KV_PAGE_TOKENS: usize = 64;
+pub const CK_UNITS_PER_PAGE: usize = KV_PAGE_TOKENS / BLOCK_SIZE;
+pub const MAX_BATCH_LIMIT: usize = 4;
+pub const GDN_LAYERS: usize = N_LAYERS - N_LAYERS / 4;
+pub const GDN_S_LAYER_BYTES: usize = GDN_V_HEADS * GDN_D * GDN_D * 4;
+pub const GDN_CS_LAYER_BYTES: usize = 3 * GDN_QKV_DIM * 4;
+pub const PLE_CONV_BYTES: usize = 9 * HC_WIDTH * 4;
+
 pub const I6_GU_W_BYTES: usize = 1024 * 2048 * 3 / 4;
 pub const I6_GU_S_BYTES: usize = 1024 * 32 * 2;
 pub const I6_DN_W_BYTES: usize = 2048 * 512 * 3 / 4;

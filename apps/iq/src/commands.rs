@@ -24,6 +24,9 @@ pub struct ModelArgs {
     /// 显存专家缓存预算（GB）
     #[arg(long, default_value_t = 9.0)]
     pub vram_expert_gb: f64,
+    /// KV 分页池显存预算（GB，0 为自动）
+    #[arg(long, default_value_t = 0.0)]
+    pub kv_pool_gb: f64,
 }
 
 /// `inspect` 命令。
@@ -175,13 +178,16 @@ pub struct ChatArgs {
     pub images: Vec<PathBuf>,
 }
 
-fn make_engine_cfg(args: &ModelArgs, sample: SampleParams) -> Result<EngineConfig, AppError> {
+pub fn make_engine_cfg(args: &ModelArgs, sample: SampleParams) -> Result<EngineConfig, AppError> {
     Ok(EngineConfig {
         model_path: args.model.clone(),
         max_ctx: args.ctx,
         expert_cache_gb: args.vram_expert_gb,
         sample,
         seed: 1234,
+        max_batch: 1,
+        prefill_chunk: 8192,
+        kv_pool_gb: args.kv_pool_gb,
     })
 }
 
@@ -427,73 +433,5 @@ fn run_turn(
     };
     messages.push(assistant);
     let _ = opts;
-    Ok(())
-}
-
-/// `bench` 参数集合。
-pub struct BenchArgs {
-    /// 模型参数
-    pub model: ModelArgs,
-    /// 预填充 token 数
-    pub pp: usize,
-    /// 解码 token 数
-    pub tg: usize,
-}
-
-/// 执行吞吐基准测试。
-pub fn bench(args: &BenchArgs) -> Result<(), AppError> {
-    let sample = SampleParams {
-        temperature: 0.0,
-        top_k: 20,
-        top_p: 0.95,
-        min_p: 0.0,
-    };
-    let cfg = make_engine_cfg(&args.model, sample)?;
-    let mut engine = Engine::load(&cfg)?;
-    let base = engine.tokenizer().encode(
-        "人工智能正在改变世界，我们需要高效稳定的本地推理引擎。Rust 语言提供了安全与速度。",
-    )?;
-    let mut prompt_ids = Vec::with_capacity(args.pp.max(1));
-    while prompt_ids.len() < args.pp.max(1) {
-        prompt_ids.extend_from_slice(&base);
-    }
-    prompt_ids.truncate(args.pp.max(1));
-
-    let warm_ids: Vec<u32> = prompt_ids.iter().take(8).copied().collect();
-    let _ = engine.generate(&warm_ids, None, 4, &[], |_t, _r| true)?;
-
-    engine.reset_session()?;
-    let summary = engine.generate(&prompt_ids, None, args.tg.max(1), &[], |_t, _r| true)?;
-    let prefill_tps = if summary.prefill_ms > 0.0 {
-        summary.prompt_tokens as f64 * 1000.0 / summary.prefill_ms
-    } else {
-        0.0
-    };
-    let decode_tps = if summary.decode_ms > 0.0 {
-        summary.completion_tokens as f64 * 1000.0 / summary.decode_ms
-    } else {
-        0.0
-    };
-    let report = serde_json::json!({
-        "prefill_tokens": summary.prompt_tokens,
-        "decode_tokens": summary.completion_tokens,
-        "prefill_ms": summary.prefill_ms,
-        "decode_ms": summary.decode_ms,
-        "prefill_tps": prefill_tps,
-        "decode_tps": decode_tps,
-        "expert_hit_rate": engine.hit_rate(),
-        "expert_slots_per_layer": engine.cache_mem_info().0,
-        "vram_allocated_mb": engine.cache_mem_info().1 / 1_000_000,
-        "last_step_breakdown_ms": {
-            "total": engine.last_step_breakdown()[0],
-            "gpu_batch_wait": engine.last_step_breakdown()[1],
-            "expert_plan_stage": engine.last_step_breakdown()[2],
-            "cpu_expert_calc": engine.last_step_breakdown()[3]
-        },
-        "prefill_gpu_wait_ms": engine.prefill_breakdown_ms()[0],
-        "prefill_cpu_expert_ms": engine.prefill_breakdown_ms()[1],
-    });
-    let mut out = io::stdout().lock();
-    writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
     Ok(())
 }

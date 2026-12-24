@@ -243,6 +243,9 @@ pub struct PScratch {
     pub plan_dev: DevBuf,
     pub moe_out: DevBuf,
     pub arena: DevBuf,
+    pub ab_phys: DevBuf,
+    pub valid_counts: DevBuf,
+    pub tail_phys_base: DevBuf,
     lay: PhaseLayout,
 }
 
@@ -276,6 +279,9 @@ impl PScratch {
             plan_dev: ctx.alloc_device(plan_bytes)?,
             moe_out: alloc_b(cap * HIDDEN)?,
             arena: ctx.alloc_device(lay.arena_bytes.max(256))?,
+            ab_phys: ctx.alloc_device(cap * (BLOCK_TOPK + 4) * 4)?,
+            valid_counts: ctx.alloc_device(cap * 2 * 4)?,
+            tail_phys_base: ctx.alloc_device(cap * 4)?,
             lay,
         })
     }
@@ -382,82 +388,5 @@ impl PScratch {
 
     pub fn w_dn_wave_addr(&self) -> usize {
         self.arena.offset_addr(self.lay.w_dn_wave_off)
-    }
-}
-
-#[derive(Debug)]
-pub struct DScratch {
-    pub h: DevBuf,
-    pub n: DevBuf,
-    pub x: DevBuf,
-    pub act: DevBuf,
-    pub inj: DevBuf,
-    pub down_raw: DevBuf,
-    pub mix_up: DevBuf,
-    pub block_out: DevBuf,
-    pub lin_all: DevBuf,
-    pub gdn_out: DevBuf,
-    pub full_qkv: DevBuf,
-    pub q: DevBuf,
-    pub z: DevBuf,
-    pub attn_out: DevBuf,
-    pub iqk: DevBuf,
-    pub iq: DevBuf,
-    pub scores: DevBuf,
-    pub ab: DevBuf,
-    pub wg_hist: DevBuf,
-    pub partials: DevBuf,
-    pub router_scores: DevBuf,
-    pub moe_h: DevBuf,
-    pub down_acc: DevBuf,
-    pub sgu: DevBuf,
-    pub sh: DevBuf,
-    pub sout: DevBuf,
-    pub moe_y: DevBuf,
-    pub logits: DevBuf,
-    pub sg: DevBuf,
-    pub moe_ids: DevBuf,
-}
-
-impl DScratch {
-    pub fn new(ctx: &ZeContext) -> Result<Self, EngineError> {
-        let b = |n: usize| -> Result<DevBuf, EngineError> {
-            ctx.alloc_device(n * 2).map_err(EngineError::from)
-        };
-        let f = |n: usize| -> Result<DevBuf, EngineError> {
-            ctx.alloc_device(n * 4).map_err(EngineError::from)
-        };
-        Ok(Self {
-            h: b(HC_WIDTH)?,
-            n: b(HC_WIDTH)?,
-            x: b(HIDDEN)?,
-            act: b(HC_LOW_RANK)?,
-            inj: f(HC_GROUPS)?,
-            down_raw: b(512)?,
-            mix_up: b(HC_WIDTH)?,
-            block_out: b(HIDDEN)?,
-            lin_all: b(GDN_ALL_DIM)?,
-            gdn_out: b(GDN_V_HEADS * GDN_D)?,
-            full_qkv: b(QSA_QKV_ROWS)?,
-            q: b(QSA_Q_DIM)?,
-            z: b(QSA_Q_DIM)?,
-            attn_out: b(QSA_Q_DIM)?,
-            iqk: b(IDX_ROWS)?,
-            iq: b(IDX_Q_DIM)?,
-            scores: f(SCORE_STRIDE)?,
-            ab: f(BLOCK_TOPK + 4)?,
-            wg_hist: ctx.alloc_device(64 * 256 * 2)?,
-            partials: f(QSA_Q_HEADS * SDPA_SPLIT * PART_STRIDE)?,
-            router_scores: b(N_EXPERTS)?,
-            moe_h: b(TOP_K * MOE_INTER)?,
-            down_acc: f(TOP_K * HIDDEN)?,
-            moe_y: b(HIDDEN)?,
-            sgu: b(2 * MOE_INTER)?,
-            sh: b(MOE_INTER)?,
-            sout: b(HIDDEN)?,
-            logits: b(VOCAB)?,
-            sg: b(64)?,
-            moe_ids: f(64)?,
-        })
     }
 }
