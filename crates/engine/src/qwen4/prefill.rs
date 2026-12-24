@@ -86,6 +86,17 @@ impl Qwen4Model {
         )?;
         self.kv_pool.upload_ptable(&self.slot_meta, &self.imm)?;
         self.slot_meta[slot].history.extend_from_slice(tokens);
+        let mm_hash = mm.map(|m| super::kv_hash::MmHashRef {
+            pos3: m.pos3,
+            feat_row_at: m.feat_row_at,
+            row_digests: m.row_digests,
+        });
+        let rd = mm.map_or(0, |m| m.rope_delta);
+        for i in 0..tokens.len() {
+            let (p3, fd) = super::kv_hash::token_pos3_fig(start_pos + i, rd, mm_hash.as_ref())?;
+            self.slot_meta[slot].pos3_hist.push(p3);
+            self.slot_meta[slot].fdig_hist.push(fd);
+        }
 
         let count = tokens.len();
         let m_pad = ceil_div(count, 128) * 128;
@@ -108,9 +119,7 @@ impl Qwen4Model {
         self.imm.exec_sync()?;
 
         self.slot_meta[slot].mrope_present = mm.is_some();
-        if let Some(m) = mm {
-            self.slot_meta[slot].rope_delta = m.rope_delta;
-        }
+        self.slot_meta[slot].rope_delta = rd;
         self.slot_meta[slot].update_chain_digests();
         self.kv_pool.register_full_pages(&self.slot_meta[slot])?;
         self.prefill_wait_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -135,14 +144,16 @@ impl Qwen4Model {
         self.imm.barrier()?;
 
         let pos3_ptr = if let Some(m) = mm {
+            let pos3_base = start_pos & !3usize;
+            let n_pos3 = start_pos + count - pos3_base;
             {
                 let dst = self.mrope_host.slice_mut::<i32>()?;
                 let sub = dst
-                    .get_mut(..count * 3)
+                    .get_mut(..n_pos3 * 3)
                     .ok_or_else(|| EngineError::new("mrope_host 长度不足"))?;
                 let pslice = m
                     .pos3
-                    .get(start_pos..start_pos + count)
+                    .get(pos3_base..pos3_base + n_pos3)
                     .ok_or_else(|| EngineError::new("pos3 切片越界"))?;
                 for (i, p) in pslice.iter().enumerate() {
                     sub[i * 3] = p[0];
@@ -151,9 +162,9 @@ impl Qwen4Model {
                 }
             }
             self.imm.copy(
-                self.mrope_dev.offset_addr(start_pos * 12),
+                self.mrope_dev.offset_addr(pos3_base * 12),
                 self.mrope_host.addr(),
-                count * 12,
+                n_pos3 * 12,
             )?;
             self.imm.barrier()?;
             self.mrope_dev.addr()

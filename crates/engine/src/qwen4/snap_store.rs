@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use nihility_iq_ze::read_at_exact;
 
+use super::kv_hash::MmHashRef;
 use super::kv_pool::PagedKvPool;
 use super::kv_snap_fmt::*;
 use super::kv_snap_io::*;
@@ -19,6 +20,7 @@ pub struct SnapEntry {
     pub key_hex: String,
     pub tokens: Arc<[u32]>,
     pub chain_digests: Vec<[u8; 32]>,
+    pub tail_digest: [u8; 32],
     pub file: Arc<File>,
     pub path: PathBuf,
     pub size_bytes: u64,
@@ -184,8 +186,21 @@ impl KvSnapshotStore {
             .iter()
             .map(|c| u32::from_le_bytes(*c))
             .collect();
-        let chain_digests = compute_digests(&tokens);
-        let key_hex = snapshot_key(&self.model_fp, &tokens, parsed.meta.kind);
+        let (chain_digests, tail_digest) =
+            if parsed.meta.chain_digests_hex.is_empty() || parsed.meta.tail_digest_hex.is_empty() {
+                super::kv_hash::text_full_and_tail(&tokens)
+            } else {
+                let cd = digests_from_hex(&parsed.meta.chain_digests_hex)?;
+                let td = tail_from_hex(&parsed.meta.tail_digest_hex)?;
+                if cd.len() != l / KV_PAGE_TOKENS {
+                    return Err(EngineError::new("快照页摘要数量与长度不符"));
+                }
+                (cd, td)
+            };
+        let key_hex = snapshot_key(&self.model_fp, &tokens, parsed.meta.kind, &tail_digest);
+        if self.key_to_id.contains_key(&key_hex) {
+            return Err(EngineError::new("快照键重复"));
+        }
         let id = self.next_id;
         self.next_id += 1;
         self.total_bytes += file_size;
@@ -197,6 +212,7 @@ impl KvSnapshotStore {
                 key_hex,
                 tokens: tokens.into(),
                 chain_digests,
+                tail_digest,
                 file: Arc::new(f),
                 path: path.to_path_buf(),
                 size_bytes: file_size,
@@ -223,10 +239,11 @@ impl KvSnapshotStore {
         &mut self,
         tokens: &[u32],
         chain_digests: Vec<[u8; 32]>,
+        tail_digest: [u8; 32],
         rope_delta: i32,
         kind: u32,
     ) -> Result<Option<String>, EngineError> {
-        let key_hex = snapshot_key(&self.model_fp, tokens, kind);
+        let key_hex = snapshot_key(&self.model_fp, tokens, kind, &tail_digest);
         if self.key_to_id.contains_key(&key_hex) || self.inflight_keys.contains(&key_hex) {
             return Ok(None);
         }
@@ -236,6 +253,8 @@ impl KvSnapshotStore {
             payload_bytes: u64::try_from(SnapLayout::payload_only_kind(l, kind))
                 .map_err(|_| EngineError::new("负载长度溢出"))?,
             kind,
+            chain_digests_hex: digests_to_hex(&chain_digests),
+            tail_digest_hex: to_hex(&tail_digest),
         };
         let json_bytes = serde_json::to_vec(&meta_json)?;
         let header = encode_header_bytes(&json_bytes, l, rope_delta);
@@ -258,6 +277,7 @@ impl KvSnapshotStore {
             key_hex: key_hex.clone(),
             tokens: tokens.to_vec().into(),
             chain_digests,
+            tail_digest,
             path: final_path,
             file_size_bytes: fsize,
             payload_bytes: payload,
@@ -308,6 +328,7 @@ impl KvSnapshotStore {
                             key_hex: key,
                             tokens: ack.meta.tokens,
                             chain_digests: ack.meta.chain_digests,
+                            tail_digest: ack.meta.tail_digest,
                             file,
                             path: ack.meta.path,
                             size_bytes: fsize,
@@ -330,40 +351,34 @@ impl KvSnapshotStore {
         Ok(inserted)
     }
 
-    pub fn find_prefix(&mut self, prompt: &[u32], pool: &PagedKvPool) -> Option<SnapMatch> {
+    pub fn find_prefix(
+        &mut self,
+        prompt: &[u32],
+        mm: Option<MmHashRef<'_>>,
+        pool: &PagedKvPool,
+    ) -> Result<Option<SnapMatch>, EngineError> {
+        let cand_full = super::kv_hash::candidate_full_digests(prompt, mm.as_ref())?;
         let mut best_id: Option<u64> = None;
         let mut best_len = 0usize;
         for e in self.entries.values() {
-            let l = e.tokens.len();
-            if l <= best_len || l > prompt.len() {
+            if e.tokens.len() <= best_len {
                 continue;
             }
-            if !prompt.starts_with(&e.tokens) {
-                continue;
+            if matches_entry(e, prompt, &cand_full, mm.as_ref(), pool)? {
+                best_id = Some(e.id);
+                best_len = e.tokens.len();
             }
-            if e.kind != 0 {
-                if !l.is_multiple_of(KV_PAGE_TOKENS) {
-                    continue;
-                }
-                let full = l / KV_PAGE_TOKENS;
-                if e.chain_digests.len() < full {
-                    continue;
-                }
-                let all_in_pool =
-                    (0..full).all(|pi| pool.cached_page(&e.chain_digests[pi]).is_some());
-                if !all_in_pool {
-                    continue;
-                }
-            }
-            best_id = Some(e.id);
-            best_len = l;
         }
-        let id = best_id?;
-        let e = self.entries.get_mut(&id)?;
+        let Some(id) = best_id else {
+            return Ok(None);
+        };
+        let Some(e) = self.entries.get_mut(&id) else {
+            return Ok(None);
+        };
         e.last_used = self.tick;
         self.tick += 1;
         e.active_refs += 1;
-        Some(SnapMatch {
+        Ok(Some(SnapMatch {
             id,
             token_len: best_len,
             tokens: Arc::clone(&e.tokens),
@@ -372,7 +387,7 @@ impl KvSnapshotStore {
             header_bytes: e.header_bytes,
             rope_delta: e.rope_delta,
             kind: e.kind,
-        })
+        }))
     }
 
     pub fn release_ref(&mut self, id: u64) -> Result<(), EngineError> {
@@ -431,16 +446,47 @@ impl KvSnapshotStore {
     }
 }
 
-fn compute_digests(tokens: &[u32]) -> Vec<[u8; 32]> {
-    let full = tokens.len() / super::types::KV_PAGE_TOKENS;
-    let mut out = Vec::with_capacity(full);
-    for pi in 0..full {
-        let end = (pi + 1) * super::types::KV_PAGE_TOKENS;
-        let prev = out.last();
-        out.push(super::kv_pool::chain_digest_of(
-            prev,
-            &tokens[pi * super::types::KV_PAGE_TOKENS..end],
-        ));
+fn matches_entry(
+    e: &SnapEntry,
+    prompt: &[u32],
+    cand_full: &[[u8; 32]],
+    mm: Option<&MmHashRef<'_>>,
+    pool: &PagedKvPool,
+) -> Result<bool, EngineError> {
+    let l = e.tokens.len();
+    if l == 0 || l > prompt.len() || !prompt.starts_with(&e.tokens) {
+        return Ok(false);
     }
-    out
+    let full = l / KV_PAGE_TOKENS;
+    if e.chain_digests.len() < full || cand_full.len() < full {
+        return Ok(false);
+    }
+    if e.chain_digests.get(..full) != cand_full.get(..full) {
+        return Ok(false);
+    }
+    if !l.is_multiple_of(KV_PAGE_TOKENS) {
+        if e.kind != 0 {
+            return Ok(false);
+        }
+        let s = full * KV_PAGE_TOKENS;
+        let prev = if full == 0 {
+            None
+        } else {
+            cand_full.get(full - 1)
+        };
+        let cand_tail = super::kv_hash::mm_range_digest(prev, &prompt[s..l], s, mm)?;
+        if cand_tail != e.tail_digest {
+            return Ok(false);
+        }
+    }
+    if e.kind != 0 {
+        if !l.is_multiple_of(KV_PAGE_TOKENS) {
+            return Ok(false);
+        }
+        let all_in_pool = (0..full).all(|pi| pool.cached_page(&e.chain_digests[pi]).is_some());
+        if !all_in_pool {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

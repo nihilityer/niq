@@ -73,6 +73,7 @@ impl Qwen4Model {
             return Err(EngineError::new("保存快照槽位越界"));
         }
         self.slot_meta[slot].update_chain_digests();
+        let tail_digest = self.slot_meta[slot].tail_digest();
         let logits = self.slot_meta[slot]
             .last_logits
             .clone()
@@ -89,7 +90,7 @@ impl Qwen4Model {
                 .snapshots
                 .as_mut()
                 .ok_or_else(|| EngineError::new("快照存储缺失"))?;
-            st.prepare_save(&history, chain_digests, rope_delta, kind)?
+            st.prepare_save(&history, chain_digests, tail_digest, rope_delta, kind)?
         };
         let Some(key_hex) = key_opt else {
             return Ok(false);
@@ -172,6 +173,7 @@ impl Qwen4Model {
     pub fn find_snapshot_for_prompt(
         &mut self,
         prompt: &[u32],
+        mm: Option<super::kv_hash::MmHashRef<'_>>,
     ) -> Result<Option<SnapMatch>, EngineError> {
         if self.snapshots.is_none() {
             return Ok(None);
@@ -184,7 +186,7 @@ impl Qwen4Model {
             .snapshots
             .as_mut()
             .ok_or_else(|| EngineError::new("快照存储缺失"))?;
-        Ok(st.find_prefix(prompt, pool))
+        st.find_prefix(prompt, mm, pool)
     }
 
     pub fn release_snap_ref(&mut self, snapshot_id: u64) -> Result<(), EngineError> {

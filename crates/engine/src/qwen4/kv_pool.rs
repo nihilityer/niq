@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 
 use nihility_iq_ze::{DevBuf, HostBuf, ZeContext, ZeList};
-use sha2::{Digest, Sha256};
 
 use super::slots::SlotMeta;
 use super::types::*;
@@ -22,16 +21,6 @@ const fn bytes_per_pool_page(n_qsa: usize) -> usize {
         * (QSA_KV_HEADS * KV_PAGE_TOKENS * QSA_HEAD_DIM * 2 * 2
             + KV_PAGE_TOKENS * 128 * 2
             + CK_UNITS_PER_PAGE * 128 * 2)
-}
-
-pub fn chain_digest_of(prev: Option<&[u8; 32]>, tokens: &[u32]) -> [u8; 32] {
-    let mut h = Sha256::new();
-    match prev {
-        Some(p) => h.update(p),
-        None => h.update([0u8; 32]),
-    };
-    h.update(bytemuck::cast_slice(tokens));
-    h.finalize().into()
 }
 
 pub struct PagedKvPool {

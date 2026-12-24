@@ -12,6 +12,7 @@ mod experts;
 mod gdn;
 mod hc;
 mod hot_experts;
+mod kv_hash;
 mod kv_persist;
 mod kv_pool;
 mod kv_restore;
@@ -32,11 +33,13 @@ mod snap_store;
 mod types;
 mod vision_enc;
 mod vision_pre;
+mod vit_cache;
 
 use vision_enc::VisionEncoder;
 mod weights;
 
 pub use experts::ExpertStore;
+pub use kv_hash::MmHashRef;
 pub use kv_restore::RestorePlan;
 pub use types::KV_PAGE_TOKENS;
 
@@ -68,6 +71,8 @@ pub struct MmPrefillData<'a> {
     pub features: &'a [u16],
     /// 特征行索引
     pub feat_row_at: &'a [i32],
+    /// 特征行内容摘要
+    pub row_digests: &'a [[u8; 32]],
     /// 三维位置
     pub pos3: &'a [[i32; 3]],
     /// `RoPE` 偏移
@@ -112,6 +117,7 @@ pub struct Qwen4Model {
     pub(crate) vision_enc: Option<VisionEncoder>,
     pub(crate) mrope_dev: DevBuf,
     pub(crate) mrope_host: HostBuf,
+    pub(crate) vit_cache: vit_cache::VitFeatureCache,
 }
 
 impl std::fmt::Debug for Qwen4Model {

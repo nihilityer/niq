@@ -16,6 +16,7 @@ pub struct WriteMeta {
     pub key_hex: String,
     pub tokens: Arc<[u32]>,
     pub chain_digests: Vec<[u8; 32]>,
+    pub tail_digest: [u8; 32],
     pub path: std::path::PathBuf,
     pub file_size_bytes: u64,
     pub payload_bytes: u64,

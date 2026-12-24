@@ -38,6 +38,20 @@ pub const fn qsa_index(layer: usize) -> usize {
     layer / 4
 }
 
+fn image_cache_key(
+    input: &crate::vision::ImageInput,
+    pp: &super::vision_pre::PreprocessParams,
+) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(input.rgb.width().to_le_bytes());
+    h.update(input.rgb.height().to_le_bytes());
+    h.update(pp.min_pixels.to_le_bytes());
+    h.update(pp.max_pixels.to_le_bytes());
+    h.update(input.rgb.as_raw());
+    h.finalize().into()
+}
+
 impl Qwen4Model {
     #[allow(clippy::too_many_arguments, reason = "模型与快照缓存配置参数")]
     pub fn load(
@@ -90,7 +104,7 @@ impl Qwen4Model {
             None => None,
         };
         let mrope_dev = ctx.alloc_device(kv_stride * 3 * 4)?;
-        let mrope_host = ctx.alloc_host(chunk_cap * 3 * 4)?;
+        let mrope_host = ctx.alloc_host((chunk_cap + 4) * 3 * 4)?;
         let used_base = ctx.allocated_device_bytes();
         let budget_total: usize = 14_600_000_000;
         if used_base >= budget_total {
@@ -160,6 +174,7 @@ impl Qwen4Model {
             vision_enc,
             mrope_dev,
             mrope_host,
+            vit_cache: super::vit_cache::VitFeatureCache::new(512 * 1024 * 1024, 64),
         };
         model.block_topk = (usize::try_from(model.cfg.indexer_top_k).unwrap_or(2048)) / BLOCK_SIZE;
         model.imm.zero(model.d_ctrl.addr(), model.d_ctrl.size())?;
@@ -187,16 +202,27 @@ impl Qwen4Model {
             .vision
             .ok_or_else(|| EngineError::new("模型配置不含视觉塔参数"))?;
         let pp = super::vision_pre::PreprocessParams::from_dir(model_dir)?;
+        let key = image_cache_key(input, &pp);
+        if let Some(hit) = self.vit_cache.copy_into(&key, feat_out) {
+            return Ok(hit);
+        }
         let prep = super::vision_pre::prepare_image(input, &vc, &pp)?;
+        let feat_start = feat_out.len();
         let enc = self
             .vision_enc
             .as_mut()
             .ok_or_else(|| EngineError::new("模型未加载视觉编码器"))?;
         let n_tok = enc.encode(&self.kt, &prep, feat_out)?;
-        if n_tok != prep.rel_pos.len() {
+        if n_tok != prep.rel_pos.len() || feat_out.len() - feat_start != n_tok * 2048 {
             return Err(EngineError::new("视觉合并 token 数与位置数不一致"));
         }
         let max_rel = prep.max_rel_plus1;
+        self.vit_cache.insert(super::vit_cache::VitCacheEntry {
+            key,
+            rel_pos: prep.rel_pos.clone(),
+            max_rel,
+            features: feat_out[feat_start..].to_vec(),
+        });
         Ok((prep.rel_pos, max_rel))
     }
 

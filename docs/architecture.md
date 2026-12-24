@@ -32,13 +32,17 @@
 ## SSD KV+GDN 快照缓存（默认 `serve` 开启）
 
 - **为什么必须连同 GDN/PLE 一起存**：本模型 30 层 GDN 的循环状态 `gdn_s` 不能由 QSA KV 重建；恢复前缀时必须同时恢复该前缀位置处的 `gdn_s`、卷积环 `gdn_cs`、PLE 卷积环与 `gdn_heads` 对应的逻辑位置，以及与 `tokens` 严格对齐的末尾 `last_logits`。
-- **快照文件内容**：固定 32B 头 + 对齐 JSON 元数据（模型指纹 `config.json` + `model.safetensors.index.json` 的 SHA-256、负载字节数）+ 原始 token IDs + GDN S/CS + PLE conv + `last_logits`（f32）+ 10 个 QSA 层按逻辑顺序排列的 K/V/IK/完整 CK 块前缀。通过临时 `.tmp` 写全、`sync_all` 后原子 `rename` 发布，进程启动时扫描目录清理孤儿 `.tmp` 并重建索引（重启后缓存仍可用）。
+- **快照文件内容**：固定 32B 头 + 对齐 JSON 元数据（模型指纹 `config.json` + `model.safetensors.index.json` 的 SHA-256、负载字节数、满页链摘要与尾页摘要 hex）+ 原始 token IDs + GDN S/CS + PLE conv + `last_logits`（f32）+ 10 个 QSA 层按逻辑顺序排列的 K/V/IK/完整 CK 块前缀。通过临时 `.tmp` 写全、`sync_all` 后原子 `rename` 发布，进程启动时扫描目录清理孤儿 `.tmp` 并重建索引（重启后缓存仍可用；旧版无摘要字段的纯文本快照按统一文本规则补算摘要兼容加载）。
+- **统一内容链哈希（支持多模态防串缓存）**：每个 token 以 48B 编码（`token_id` + 三维 `mRoPE` 位置 `pos3` + 视觉特征行 `SHA-256` 摘要，纯文本位置特征摘要为全零）按 64-token 页做链式 `SHA-256`，另算非整页尾摘要。因此即使两次请求 token IDs 完全相同（如相同尺寸的不同颜色图片），只要图像特征或 `pos3` 不同，页摘要即不同，不会错误复用 KV。内容键 `key_hex` 同时混入尾摘要，不同图像不会覆盖同一快照文件。
 - **后台纯文件 I/O 线程**：Level Zero `Rc` 对象与 USM 只在引擎线程使用。后台 writer 线程负责顺序写盘/rename；后台 reader 线程池按块并行 `pread` 并通过有界通道回传 `Vec<u8>`（上限约百余 MB 内存），引擎线程逐块上传/scatter 到已分配好的独立物理页，恢复期间其它槽位的 decode 可继续推进。
-- **两级命中路径**：对新请求先在索引中做最长精确 token 前缀匹配（纯文本非 mRoPE 请求参与；多模态请求照常参与分页池与 batch decode，但不读写跨请求文本快照）：
+- **两级命中路径**：对新请求（纯文本与多模态均参与）先在索引中做最长前缀匹配（要求 `tokens` 前缀相同且对应范围的页链摘要/尾摘要一致）：
   1. 完整 64-token 逻辑页优先查 GPU 热页缓存，命中则引用计数 +1 **零拷贝挂接**；未命中的页由后台从 SSD 异步预读并 scatter 到私有物理页，完成后登记进 GPU 热页缓存。
   2. 部分尾页总是恢复到私有新物理页（不进内容寻址缓存，避免后续写入污染共享页）；GDN/PLE 与 `last_logits` 从 SSD 读入对应槽位。
   3. 若 `snapshot.token_len == prompt.len()`（精确 prompt 命中），直接复用快照末尾 `last_logits` 采样，**跳过全部 prefill**；若是严格前缀，则从长度 `L` 继续分块 prefill 剩余 token。
-- **保存时机与去重**：全量快照（kind 0）在 prompt prefill 完成时和生成结束释放槽位前各尝试保存一次（默认至少 16 token）。此外纯文本在 prefill 的**每个中间块边界**（块长为 64 的倍数，默认 `prefill_chunk=4096` 时即 4096、8192、12288… 处）额外保存**轻量 GDN 检查点（kind 1）**：只含 tokens + GDN/PLE 循环状态 + 对齐 `last_logits`（约 67 MB），不重复搬运 KV。轻量检查点按内容键（含 kind 的 `SHA256`）去重。
+- **保存时机与去重**：全量快照（kind 0）在 prompt prefill 完成时和生成结束释放槽位前各尝试保存一次（默认至少 16 token，纯文本与多模态一致）。此外纯文本与多模态都在 prefill 的**每个中间块边界**（块长为 64 的倍数，默认 `prefill_chunk=4096` 时即 4096、8192、12288… 处）额外保存**轻量 GDN 检查点（kind 1）**：只含 tokens + GDN/PLE 循环状态 + 对齐 `last_logits`（约 67 MB），不重复搬运 KV。轻量检查点按内容键去重。
+- **多模态视觉编码与续写细节**：
+  - `ViT` 特征在主机内存按输入图像像素与缩放参数的 `SHA-256` 缓存（`LRU`，上限 512 MB / 64 张），同一图像再次出现时跳过视觉塔前向。
+  - 前缀恢复后继续 prefill 时，`mRoPE` `pos3` 上传起点向下对齐到 4 的倍数（索引器压缩块按 `pos3[4*b]` 读取全局位置），非 4 倍数长度的快照恢复也能正确计算后缀位置编码。
 - **共享前缀 + 不同后缀复用**：当两次请求共享长前缀但后缀不同时，无法使用完整 prompt 末尾的全量快照（其 token 序列包含上一问后缀）。轻量检查点在请求准入时按最长精确 token 前缀匹配，并校验该检查点的所有完整 64-token KV 页仍在 GPU 热页缓存中；命中后零拷贝挂接物理 KV 页、仅从 SSD 读入约 66 MB 循环状态并恢复 `last_logits`，随后只 prefill 剩余未复用后缀。因此可复用长度受 `prefill_chunk` 粒度约束（例如默认块长 4096 时，36k 共享前缀可命中 32,768 token）；若页已被池压力逐出或检查点被磁盘 LRU 清理，则自动回退到其它更长有效快照或冷 prefill。全量快照仍在 SSD 保留，服务重启或页被逐出后仍可从 SSD 恢复完整 KV。
 - **磁盘 LRU 与失败语义**：默认目录 `~/.cache/nihility-iq/kv`（遵循 `XDG_CACHE_HOME`，放 SSD 而非 `/tmp` 内存盘），默认预算 `--kv-cache-gb 32`（GB）。超出预算时按最近最少使用淘汰无活跃恢复引用的快照文件。缓存未命中返回正常 None；已提交快照的读写失败、校验失败或后台线程异常均作为错误向上传递（引擎 worker 记录 `worker_error` 并使 `/health` 返回 503），不静默降级。显式关闭使用 `--kv-cache-gb 0`。
 

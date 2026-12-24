@@ -25,6 +25,7 @@ pub struct RestorePlan {
     pub snapshot_id: u64,
     pub token_len: usize,
     pub tokens: Arc<[u32]>,
+    pub chain_digests: Vec<[u8; 32]>,
     pub file: Arc<File>,
     pub header_bytes: usize,
     pub rope_delta: i32,
@@ -188,6 +189,7 @@ impl Qwen4Model {
             snapshot_id: m.id,
             token_len: l,
             tokens: Arc::clone(&m.tokens),
+            chain_digests: m.chain_digests.iter().take(full_pages).copied().collect(),
             file: Arc::clone(&m.file),
             header_bytes: m.header_bytes,
             rope_delta: m.rope_delta,
@@ -297,10 +299,10 @@ impl Qwen4Model {
             let m = &mut self.slot_meta[slot];
             m.history = plan.tokens.as_ref().to_vec();
             m.rope_delta = plan.rope_delta;
-            m.mrope_present = false;
+            m.mrope_present = plan.rope_delta != 0;
             m.last_logits = Some(logits);
-            m.chain_digests.clear();
-            m.update_chain_digests();
+            m.chain_digests = plan.chain_digests.clone();
+            m.fill_hash_hist_fallback();
         }
         self.kv_pool.upload_ptable(&self.slot_meta, &self.imm)?;
         Ok(())
@@ -382,10 +384,10 @@ impl Qwen4Model {
             let sm = &mut self.slot_meta[slot];
             sm.history = m.tokens.as_ref().to_vec();
             sm.rope_delta = m.rope_delta;
-            sm.mrope_present = false;
+            sm.mrope_present = m.rope_delta != 0;
             sm.last_logits = Some(logits);
-            sm.chain_digests.clear();
-            sm.update_chain_digests();
+            sm.chain_digests = m.chain_digests.iter().take(num_pages).copied().collect();
+            sm.fill_hash_hist_fallback();
         }
         Ok(())
     }

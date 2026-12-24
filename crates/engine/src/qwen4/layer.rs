@@ -88,7 +88,17 @@ impl Qwen4Model {
         self.h_gdn_heads.write_bytes(bytemuck::cast_slice(&heads))?;
 
         for r in 0..b {
+            let pos = self.slot_meta[r].history.len();
+            let p = i32::try_from(pos).map_err(|_| EngineError::new("位置超出 i32"))?;
+            let rd = self.slot_meta[r].rope_delta;
             self.slot_meta[r].history.push(tokens[r]);
+            let rp = p
+                .checked_add(rd)
+                .ok_or_else(|| EngineError::new("mRoPE 位置溢出"))?;
+            self.slot_meta[r].pos3_hist.push([rp, rp, rp]);
+            self.slot_meta[r]
+                .fdig_hist
+                .push(super::kv_hash::ZERO_DIGEST);
         }
         {
             let stage_buf = &mut self.bs.ple_stage;
@@ -154,6 +164,10 @@ impl Qwen4Model {
                     *v = f32::from_bits(u32::from(u) << 16);
                 }
             }
+        }
+        for m in self.slot_meta.iter_mut().take(b) {
+            m.update_chain_digests();
+            self.kv_pool.register_full_pages(m)?;
         }
         self.last_hit_rate = if total_uniq > 0 {
             total_hits as f64 / total_uniq as f64

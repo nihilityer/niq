@@ -25,6 +25,12 @@ pub struct SnapHeaderMeta {
     /// 快照类型：0 全量 KV+GDN，1 轻量 GDN 检查点
     #[serde(default)]
     pub kind: u32,
+    /// 满页链摘要 hex 串
+    #[serde(default)]
+    pub chain_digests_hex: String,
+    /// 尾页摘要 hex 串
+    #[serde(default)]
+    pub tail_digest_hex: String,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -149,7 +155,7 @@ pub fn parse_header_bytes(buf: &[u8]) -> Result<ParsedHeader, EngineError> {
         .get(20..24)
         .ok_or_else(|| EngineError::new("快照头缺少 rope_delta"))?;
     let rope_delta = i32::from_le_bytes([rd_bytes[0], rd_bytes[1], rd_bytes[2], rd_bytes[3]]);
-    if json_len == 0 || json_len > 64 * 1024 {
+    if json_len == 0 || json_len > 4 * 1024 * 1024 {
         return Err(EngineError::new("快照 JSON 头长度非法"));
     }
     let hbytes = align256(FIXED_HDR + json_len);
@@ -185,10 +191,48 @@ pub fn model_fingerprint(dir: &Path) -> Result<String, EngineError> {
     Ok(to_hex(&h.finalize()))
 }
 
-pub fn snapshot_key(model_fp: &str, tokens: &[u32], kind: u32) -> String {
+pub fn snapshot_key(model_fp: &str, tokens: &[u32], kind: u32, tail_digest: &[u8; 32]) -> String {
     let mut h = Sha256::new();
     h.update(model_fp.as_bytes());
     h.update(kind.to_le_bytes());
     h.update(bytemuck::cast_slice(tokens));
+    h.update(tail_digest);
     to_hex(&h.finalize())
+}
+
+pub fn digests_to_hex(digests: &[[u8; 32]]) -> String {
+    let mut s = String::with_capacity(digests.len() * 64);
+    for d in digests {
+        s.push_str(&to_hex(d));
+    }
+    s
+}
+
+pub fn digests_from_hex(s: &str) -> Result<Vec<[u8; 32]>, EngineError> {
+    if !s.len().is_multiple_of(64) {
+        return Err(EngineError::new("页摘要 hex 长度非法"));
+    }
+    let mut out = Vec::with_capacity(s.len() / 64);
+    for chunk in s.as_bytes().as_chunks::<64>().0 {
+        let text = std::str::from_utf8(chunk).map_err(|_| EngineError::new("摘要 hex 编码非法"))?;
+        let mut d = [0u8; 32];
+        for (i, b) in d.iter_mut().enumerate() {
+            let pair = text
+                .get(i * 2..i * 2 + 2)
+                .ok_or_else(|| EngineError::new("摘要 hex 切片越界"))?;
+            *b = u8::from_str_radix(pair, 16).map_err(|_| EngineError::new("摘要 hex 解析失败"))?;
+        }
+        out.push(d);
+    }
+    Ok(out)
+}
+
+pub fn tail_from_hex(s: &str) -> Result<[u8; 32], EngineError> {
+    let v = digests_from_hex(s)?;
+    if v.len() != 1 {
+        return Err(EngineError::new("尾页摘要 hex 长度非法"));
+    }
+    v.first()
+        .copied()
+        .ok_or_else(|| EngineError::new("尾页摘要为空"))
 }

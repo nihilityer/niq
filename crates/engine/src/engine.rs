@@ -110,6 +110,8 @@ pub struct OwnedMmData {
     pub features: Vec<u16>,
     /// 特征行索引
     pub feat_row_at: Vec<i32>,
+    /// 特征行内容摘要
+    pub row_digests: Vec<[u8; 32]>,
     /// 三维位置
     pub pos3: Vec<[i32; 3]>,
     /// `RoPE` 偏移

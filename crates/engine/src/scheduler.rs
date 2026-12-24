@@ -160,7 +160,7 @@ impl Scheduler {
             }
             if self.slot_jobs.iter().flatten().any(|&jid| jid == id) {
                 let slot = job.slot;
-                if job.error.is_none() && !job.is_multimodal && model.slot_pos(slot) >= 16 {
+                if job.error.is_none() && model.slot_pos(slot) >= 16 {
                     let _ = model.save_full_snapshot(slot)?;
                 }
                 self.detach_slot(model, slot)?;
@@ -315,6 +315,7 @@ impl Scheduler {
                 let mm_view = self.jobs[idx].mm.as_ref().map(|m| MmPrefillData {
                     features: &m.features,
                     feat_row_at: &m.feat_row_at,
+                    row_digests: &m.row_digests,
                     pos3: &m.pos3,
                     rope_delta: m.rope_delta,
                 });
@@ -325,10 +326,7 @@ impl Scheduler {
                 self.jobs[idx].prefill_ms += dt;
                 let now_pos = model.slot_pos(slot);
                 let rem_prompt = self.jobs[idx].prompt.len();
-                if !self.jobs[idx].is_multimodal
-                    && now_pos < rem_prompt
-                    && now_pos.is_multiple_of(64)
-                {
+                if now_pos < rem_prompt && now_pos.is_multiple_of(64) {
                     let _ = model.save_light_checkpoint(slot)?;
                 }
                 spent += count;
@@ -336,8 +334,7 @@ impl Scheduler {
                 self.prefill_cursor = self.prefill_cursor.wrapping_add(1);
                 if model.slot_pos(slot) >= prompt_len {
                     self.jobs[idx].phase = JobPhase::Decode;
-                    let is_mm = self.jobs[idx].is_multimodal;
-                    if !is_mm && model.slot_pos(slot) >= 16 {
+                    if model.slot_pos(slot) >= 16 {
                         let _ = model.save_full_snapshot(slot)?;
                     }
                     let j = &mut self.jobs[idx];

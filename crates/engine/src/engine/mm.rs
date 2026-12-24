@@ -82,11 +82,18 @@ impl Engine {
         let n_prompt =
             i32::try_from(enc.ids.len()).map_err(|_| EngineError::new("提示 token 数超出 i32"))?;
         let rope_delta = cur_pos - n_prompt;
+        use sha2::Digest;
+        let mut row_digests = Vec::with_capacity(all_features.len() / 2048);
+        for row in all_features.as_chunks::<2048>().0 {
+            let bytes: &[u8] = bytemuck::cast_slice(row);
+            row_digests.push(sha2::Sha256::digest(bytes).into());
+        }
         Ok((
             enc.ids,
             Some(OwnedMmData {
                 features: all_features,
                 feat_row_at,
+                row_digests,
                 pos3,
                 rope_delta,
             }),

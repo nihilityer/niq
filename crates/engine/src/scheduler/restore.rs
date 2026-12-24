@@ -62,6 +62,7 @@ impl Scheduler {
                     .to_vec();
                 let j = &mut self.jobs[idx];
                 j.finish = j.state.consume_logits(&lg, tok, &j.out);
+                j.mm = None;
             } else {
                 self.jobs[idx].phase = JobPhase::Prefill;
             }

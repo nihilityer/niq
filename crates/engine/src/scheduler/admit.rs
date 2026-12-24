@@ -63,8 +63,16 @@ impl Scheduler {
                     self.jobs[pidx].phase = JobPhase::Prefill;
                 }
             } else {
-                let snap_match = if !self.jobs[pidx].is_multimodal && model.snap_enabled() {
-                    model.find_snapshot_for_prompt(&self.jobs[pidx].prompt)?
+                let snap_match = if model.snap_enabled() {
+                    let mm_hash = self.jobs[pidx]
+                        .mm
+                        .as_ref()
+                        .map(|m| crate::qwen4::MmHashRef {
+                            pos3: &m.pos3,
+                            feat_row_at: &m.feat_row_at,
+                            row_digests: &m.row_digests,
+                        });
+                    model.find_snapshot_for_prompt(&self.jobs[pidx].prompt, mm_hash)?
                 } else {
                     None
                 };
@@ -95,6 +103,7 @@ impl Scheduler {
                                 .to_vec();
                             let j = &mut self.jobs[pidx];
                             j.finish = j.state.consume_logits(&lg, tok, &j.out);
+                            j.mm = None;
                         } else {
                             self.jobs[pidx].phase = JobPhase::Prefill;
                         }

@@ -17,6 +17,10 @@ pub struct SlotMeta {
     pub page_ids: Vec<u32>,
     /// 满页链哈希
     pub chain_digests: Vec<[u8; 32]>,
+    /// 每 token 三维位置
+    pub pos3_hist: Vec<[i32; 3]>,
+    /// 每 token 特征行摘要
+    pub fdig_hist: Vec<[u8; 32]>,
     /// 对齐末尾 logits
     pub last_logits: Option<Vec<f32>>,
 }
@@ -25,11 +29,47 @@ impl SlotMeta {
     pub fn update_chain_digests(&mut self) {
         while (self.chain_digests.len() + 1) * KV_PAGE_TOKENS <= self.history.len() {
             let pi = self.chain_digests.len();
-            let end = (pi + 1) * KV_PAGE_TOKENS;
+            let start = pi * KV_PAGE_TOKENS;
+            let end = start + KV_PAGE_TOKENS;
             let prev = self.chain_digests.last();
-            let d = super::kv_pool::chain_digest_of(prev, &self.history[pi * KV_PAGE_TOKENS..end]);
+            let d = super::kv_hash::hist_range_digest(
+                prev,
+                &self.history[start..end],
+                &self.pos3_hist[start..end],
+                &self.fdig_hist[start..end],
+            );
             self.chain_digests.push(d);
         }
+    }
+
+    pub fn tail_digest(&self) -> [u8; 32] {
+        let full_pages = self.chain_digests.len();
+        let start = full_pages * KV_PAGE_TOKENS;
+        if start >= self.history.len() {
+            return self
+                .chain_digests
+                .last()
+                .copied()
+                .unwrap_or(super::kv_hash::ZERO_DIGEST);
+        }
+        super::kv_hash::hist_range_digest(
+            self.chain_digests.last(),
+            &self.history[start..],
+            &self.pos3_hist[start..],
+            &self.fdig_hist[start..],
+        )
+    }
+
+    pub fn fill_hash_hist_fallback(&mut self) {
+        let target = self.history.len();
+        while self.pos3_hist.len() < target {
+            let p = i32::try_from(self.pos3_hist.len()).unwrap_or(i32::MAX);
+            let r = p.saturating_add(self.rope_delta);
+            self.pos3_hist.push([r, r, r]);
+            self.fdig_hist.push(super::kv_hash::ZERO_DIGEST);
+        }
+        self.pos3_hist.truncate(target);
+        self.fdig_hist.truncate(target);
     }
 
     pub fn clear_runtime(&mut self) {
@@ -37,6 +77,8 @@ impl SlotMeta {
         self.rope_delta = 0;
         self.mrope_present = false;
         self.chain_digests.clear();
+        self.pos3_hist.clear();
+        self.fdig_hist.clear();
         self.last_logits = None;
     }
 }
