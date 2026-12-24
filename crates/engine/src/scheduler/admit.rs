@@ -1,5 +1,6 @@
 //! 调度器的槽位分配与前缀快照命中接入。
 
+use crate::decision::{DecisionHead, JobKind};
 use crate::error::EngineError;
 use crate::qwen4::Qwen4Model;
 use crate::tokenizer::Tokenizer;
@@ -12,6 +13,7 @@ impl Scheduler {
         &mut self,
         model: &mut Qwen4Model,
         tok: &Tokenizer,
+        heads: &[DecisionHead],
     ) -> Result<(), EngineError> {
         let mut guard = 0usize;
         while self.b_used < model.max_batch {
@@ -23,24 +25,31 @@ impl Scheduler {
                 break;
             };
             let slot = self.b_used;
-            let (prompt_len, reused_parked, exact_logits) = {
+            let is_gen = self.jobs[pidx].kind.is_generate();
+            let (prompt_len, reused_parked) = {
                 let j = &self.jobs[pidx];
                 let pm = !j.is_multimodal
                     && !model.slot_meta[slot].mrope_present
                     && !model.slot_meta[slot].history.is_empty()
                     && model.slot_meta[slot].history.len() <= j.prompt.len()
                     && j.prompt.starts_with(&model.slot_meta[slot].history);
-                if pm {
+                let prompt_len = j.prompt.len();
+                let reused = if pm {
                     let r = model.slot_pos(slot);
-                    let lg = if r == j.prompt.len() {
-                        model.slot_last_logits(slot).map(<[f32]>::to_vec)
+                    let ready = if r == prompt_len {
+                        if is_gen {
+                            model.slot_last_logits(slot).is_some()
+                        } else {
+                            model.slot_last_hidden(slot).is_some()
+                        }
                     } else {
-                        None
+                        true
                     };
-                    (j.prompt.len(), Some(r), lg)
+                    if ready { Some(r) } else { None }
                 } else {
-                    (j.prompt.len(), None, None)
-                }
+                    None
+                };
+                (prompt_len, reused)
             };
             if let Some(reused) = reused_parked {
                 tracing::info!(
@@ -55,14 +64,12 @@ impl Scheduler {
                 self.slot_jobs[slot] = Some(self.jobs[pidx].id);
                 self.b_used += 1;
                 if reused == prompt_len {
-                    let lg = exact_logits.ok_or_else(|| EngineError::new("驻留槽缺少 logits"))?;
-                    self.jobs[pidx].phase = JobPhase::Decode;
-                    let j = &mut self.jobs[pidx];
-                    j.finish = j.state.consume_logits(&lg, tok, &j.out);
+                    self.finish_prompt_done(model, tok, pidx, heads)?;
                 } else {
                     self.jobs[pidx].phase = JobPhase::Prefill;
                 }
             } else {
+                let is_dec = matches!(self.jobs[pidx].kind, JobKind::Decision(_));
                 let snap_match = if model.snap_enabled() {
                     let mm_hash = self.jobs[pidx]
                         .mm
@@ -72,7 +79,9 @@ impl Scheduler {
                             feat_row_at: &m.feat_row_at,
                             row_digests: &m.row_digests,
                         });
-                    model.find_snapshot_for_prompt(&self.jobs[pidx].prompt, mm_hash)?
+                    model
+                        .find_snapshot_for_prompt(&self.jobs[pidx].prompt, mm_hash)?
+                        .filter(|m| !(is_dec && m.token_len >= prompt_len))
                 } else {
                     None
                 };
@@ -96,14 +105,7 @@ impl Scheduler {
                         self.slot_jobs[slot] = Some(id);
                         self.b_used += 1;
                         if m.token_len >= prompt_len {
-                            self.jobs[pidx].phase = JobPhase::Decode;
-                            let lg = model
-                                .slot_last_logits(slot)
-                                .ok_or_else(|| EngineError::new("轻量恢复缺少 logits"))?
-                                .to_vec();
-                            let j = &mut self.jobs[pidx];
-                            j.finish = j.state.consume_logits(&lg, tok, &j.out);
-                            j.mm = None;
+                            self.finish_prompt_done(model, tok, pidx, heads)?;
                         } else {
                             self.jobs[pidx].phase = JobPhase::Prefill;
                         }

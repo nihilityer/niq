@@ -23,6 +23,8 @@ pub struct SlotMeta {
     pub fdig_hist: Vec<[u8; 32]>,
     /// 对齐末尾 logits
     pub last_logits: Option<Vec<f32>>,
+    /// 对齐末尾 hidden
+    pub last_hidden: Option<Vec<f32>>,
 }
 
 impl SlotMeta {
@@ -80,6 +82,7 @@ impl SlotMeta {
         self.pos3_hist.clear();
         self.fdig_hist.clear();
         self.last_logits = None;
+        self.last_hidden = None;
     }
 }
 

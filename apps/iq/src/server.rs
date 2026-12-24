@@ -2,6 +2,8 @@
 
 mod respond;
 pub mod stream;
+mod systemone;
+mod systemone_body;
 mod tool_choice;
 
 use tool_choice::resolve_tool_choice;
@@ -15,9 +17,12 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use nihility_iq_engine::chat::{TemplateOptions, encode_chat};
+use nihility_iq_engine::config::ModelConfig;
+use nihility_iq_engine::decision::{DecisionHead, compute_model_fingerprint};
 use nihility_iq_engine::sampler::SampleParams;
 use nihility_iq_engine::tokenizer::Tokenizer;
 use respond::{StreamSetup, respond};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,7 +32,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use types::{
     ChatRequest, CompletionRequest, ErrorBody, ErrorResponse, ModelItem, ModelsResponse, StopField,
 };
-use worker::{GenerateJob, MetricsSnapshot, spawn_worker};
+use worker::{GenerateJob, MetricsSnapshot, WorkerJob, spawn_worker};
 
 /// 服务启动参数。
 #[derive(Debug, Clone)]
@@ -58,11 +63,19 @@ pub struct ServeOptions {
     pub kv_cache_dir: Option<PathBuf>,
     /// KV 快照预算
     pub kv_cache_gb: f64,
+    /// 决策头目录（可选）
+    pub decision_head_dir: Option<PathBuf>,
+}
+
+struct HeadSlotInfo {
+    head_idx: usize,
+    num_slots: usize,
 }
 
 struct AppState {
     ready: Arc<AtomicBool>,
-    jobs: Arc<Mutex<std::sync::mpsc::Sender<GenerateJob>>>,
+    jobs: Arc<Mutex<std::sync::mpsc::Sender<WorkerJob>>>,
+    heads: BTreeMap<String, HeadSlotInfo>,
     metrics: Arc<Mutex<MetricsSnapshot>>,
     tokenizer: Arc<Tokenizer>,
     max_ctx: usize,
@@ -122,13 +135,34 @@ fn auth_guard(state: &AppState, headers: &HeaderMap) -> Option<Response> {
 /// # Errors
 /// 端口绑定失败或服务异常退出时返回错误。
 pub async fn run_server(opts: ServeOptions) -> Result<(), String> {
-    let state = spawn_worker(&opts)?;
+    let mut head_list = Vec::new();
+    if let Some(dir) = &opts.decision_head_dir {
+        let mcfg = ModelConfig::from_dir(&opts.model_path).map_err(|e| e.message)?;
+        let fp = compute_model_fingerprint(&opts.model_path).map_err(|e| e.message)?;
+        head_list = DecisionHead::load_all(dir, mcfg.hidden, &fp).map_err(|e| e.message)?;
+    }
+    let mut head_map = BTreeMap::new();
+    for (idx, h) in head_list.iter().enumerate() {
+        head_map.insert(
+            h.name().to_owned(),
+            HeadSlotInfo {
+                head_idx: idx,
+                num_slots: h.num_slots(),
+            },
+        );
+    }
+    let state = spawn_worker(&opts, head_list, head_map)?;
     let app = Router::new()
         .route("/health", get(health))
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/completions", post(completions))
         .route("/metrics", get(metrics_handler))
+        .merge(
+            Router::new()
+                .route("/v1/systemone", post(systemone::system_one))
+                .route_layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
         .with_state(state);
     let addr = format!("{}:{}", opts.host, opts.port);
     let listener = tokio::net::TcpListener::bind(&addr)
@@ -158,14 +192,23 @@ async fn models(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
     if let Some(r) = auth_guard(&state, &headers) {
         return r;
     }
-    Json(ModelsResponse {
-        object: "list",
-        data: vec![ModelItem {
-            id: state.model_id.clone(),
+    let mut data = vec![ModelItem {
+        id: state.model_id.clone(),
+        object: "model",
+        created: state.created,
+        owned_by: "nihility-iq",
+    }];
+    for name in state.heads.keys() {
+        data.push(ModelItem {
+            id: name.clone(),
             object: "model",
             created: state.created,
-            owned_by: "nihility-iq",
-        }],
+            owned_by: "nihility-iq-decision",
+        });
+    }
+    Json(ModelsResponse {
+        object: "list",
+        data,
     })
     .into_response()
 }
@@ -247,7 +290,7 @@ fn submit(
                 "server_error",
             )
         })?
-        .send(job);
+        .send(WorkerJob::Generate(job));
     match send_res {
         Ok(()) => Ok((rx, cancel)),
         Err(_) => Err(err_resp(

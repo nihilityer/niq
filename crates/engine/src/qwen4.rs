@@ -109,6 +109,7 @@ pub struct Qwen4Model {
     pub(crate) h_rids: HostBuf,
     pub(crate) h_rw: HostBuf,
     pub(crate) h_logits: HostBuf,
+    pub(crate) h_hidden: HostBuf,
     pub(crate) h_embed: HostBuf,
     pub(crate) last_hit_rate: f64,
     pub(crate) last_stats: StepStats,

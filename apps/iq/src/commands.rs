@@ -94,7 +94,7 @@ pub fn tokenize(
         }];
         nihility_iq_engine::chat::encode_chat(&tok, &msgs, &TemplateOptions::default())?
     } else if special {
-        encode_special_aware(&tok, &content)?
+        tok.encode_special_aware(&content)?
     } else {
         tok.encode(&content)?
     };
@@ -107,51 +107,6 @@ pub fn tokenize(
     }
     writeln!(out)?;
     Ok(())
-}
-
-fn encode_special_aware(
-    tok: &Tokenizer,
-    text: &str,
-) -> Result<Vec<u32>, nihility_iq_engine::EngineError> {
-    let names = [
-        "<|endoftext|>",
-        "<|im_start|>",
-        "<|im_end|>",
-        "<think>",
-        "</think>",
-        "<tool_call>",
-        "</tool_call>",
-    ];
-    let mut specials = Vec::with_capacity(names.len());
-    for n in names {
-        specials.push((n, tok.special_id(n)?));
-    }
-    let mut out = Vec::new();
-    let mut rest = text;
-    while !rest.is_empty() {
-        let mut best: Option<(usize, u32, usize)> = None;
-        for (s, id) in &specials {
-            if let Some(pos) = rest.find(s)
-                && best.as_ref().is_none_or(|(bp, _, _)| pos < *bp)
-            {
-                best = Some((pos, *id, s.len()));
-            }
-        }
-        match best {
-            None => {
-                out.extend(tok.encode(rest)?);
-                break;
-            }
-            Some((pos, id, len)) => {
-                if pos > 0 {
-                    out.extend(tok.encode(&rest[..pos])?);
-                }
-                out.push(id);
-                rest = &rest[pos + len..];
-            }
-        }
-    }
-    Ok(out)
 }
 
 /// `chat` 参数集合。

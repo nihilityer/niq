@@ -2,6 +2,7 @@
 
 pub mod chat;
 pub mod config;
+pub mod decision;
 pub mod engine;
 pub mod error;
 

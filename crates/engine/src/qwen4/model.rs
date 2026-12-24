@@ -136,6 +136,7 @@ impl Qwen4Model {
         let h_rids = ctx.alloc_host(N_LAYERS * max_batch * TOP_K * 4)?;
         let h_rw = ctx.alloc_host(N_LAYERS * max_batch * TOP_K * 4)?;
         let h_logits = ctx.alloc_host(max_batch * VOCAB * 2)?;
+        let h_hidden = ctx.alloc_host(HIDDEN * 2)?;
         let h_embed = ctx.alloc_host(max_batch * HC_WIDTH * 2)?;
 
         let slot_meta: Vec<SlotMeta> = (0..max_batch).map(|_| SlotMeta::default()).collect();
@@ -168,6 +169,7 @@ impl Qwen4Model {
             h_rids,
             h_rw,
             h_logits,
+            h_hidden,
             h_embed,
             last_hit_rate: 0.0,
             last_stats: super::StepStats::default(),

@@ -62,7 +62,8 @@ impl Qwen4Model {
         tokens: &[u32],
         mm: Option<&MmPrefillData<'_>>,
         emergency_pages: bool,
-    ) -> Result<Vec<f32>, EngineError> {
+        want_logits: bool,
+    ) -> Result<(), EngineError> {
         if tokens.is_empty() || slot >= self.max_batch {
             return Err(EngineError::new("prefill 槽位或输入非法"));
         }
@@ -104,28 +105,45 @@ impl Qwen4Model {
         self.prefill_layers_chunk(slot, start_pos, count, m_pad, mm)?;
 
         let last_x_addr = self.ps.x.offset_addr((count - 1) * HIDDEN * 2);
-        ops::gemv(
-            &self.imm,
-            &self.kt,
-            self.weights.lm_head.addr(),
-            last_x_addr,
-            self.bs.logits.addr(),
-            VOCAB,
-            HIDDEN,
-            1,
-        )?;
         self.imm
-            .copy(self.h_logits.addr(), self.bs.logits.addr(), VOCAB * 2)?;
+            .copy(self.h_hidden.addr(), last_x_addr, HIDDEN * 2)?;
+        if want_logits {
+            ops::gemv(
+                &self.imm,
+                &self.kt,
+                self.weights.lm_head.addr(),
+                last_x_addr,
+                self.bs.logits.addr(),
+                VOCAB,
+                HIDDEN,
+                1,
+            )?;
+            self.imm
+                .copy(self.h_logits.addr(), self.bs.logits.addr(), VOCAB * 2)?;
+        }
         self.imm.exec_sync()?;
+
+        let raw_h = self.h_hidden.slice::<u8>()?;
+        let mut last_h = vec![0.0f32; HIDDEN];
+        for (i, v) in last_h.iter_mut().enumerate() {
+            let o = i * 2;
+            let u = u16::from_le_bytes([raw_h[o], raw_h[o + 1]]);
+            *v = f32::from_bits(u32::from(u) << 16);
+        }
+        self.slot_meta[slot].last_hidden = Some(last_h);
 
         self.slot_meta[slot].mrope_present = mm.is_some();
         self.slot_meta[slot].rope_delta = rd;
         self.slot_meta[slot].update_chain_digests();
         self.kv_pool.register_full_pages(&self.slot_meta[slot])?;
         self.prefill_wait_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let logits = self.logits_row_to_f32(0)?;
-        self.slot_meta[slot].last_logits = Some(logits.clone());
-        Ok(logits)
+        if want_logits {
+            let logits = self.logits_row_to_f32(0)?;
+            self.slot_meta[slot].last_logits = Some(logits);
+        } else {
+            self.slot_meta[slot].last_logits = None;
+        }
+        Ok(())
     }
 
     fn prefill_layers_chunk(

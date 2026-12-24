@@ -105,6 +105,7 @@ fn run_bench_batch(
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let spec = nihility_iq_engine::engine::EngineJobSpec {
+            kind: nihility_iq_engine::engine::JobKind::Generate,
             prompt_ids: ids,
             mm: None,
             sample: SampleParams {
@@ -139,7 +140,8 @@ fn run_bench_batch(
                         done_count += 1;
                         errors.push(message);
                     }
-                    nihility_iq_engine::engine::EngineEvent::Text { .. } => {}
+                    nihility_iq_engine::engine::EngineEvent::Text { .. }
+                    | nihility_iq_engine::engine::EngineEvent::Decision { .. } => {}
                 }
             }
         }

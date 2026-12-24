@@ -192,6 +192,10 @@ impl Qwen4Model {
         self.slot_meta[slot].last_logits.as_deref()
     }
 
+    pub(crate) fn slot_last_hidden(&self, slot: usize) -> Option<&[f32]> {
+        self.slot_meta[slot].last_hidden.as_deref()
+    }
+
     pub(crate) fn swap_slots(&mut self, a: usize, b: usize) -> Result<(), EngineError> {
         self.slots_buf.swap_slots(a, b, &self.imm)?;
         self.slot_meta.swap(a, b);

@@ -1,18 +1,23 @@
 //! 推理工作线程与指标维护（连续批调度泵）。
 
 use super::stream::DeltaMsg;
-use super::{AppState, ServeOptions, epoch_secs};
+use super::{AppState, HeadSlotInfo, ServeOptions, epoch_secs};
 use nihility_iq_engine::chat::{Message, TemplateOptions};
-use nihility_iq_engine::engine::{Engine, EngineConfig, EngineEvent, EngineJobSpec, GenSummary};
+use nihility_iq_engine::decision::{DecisionAnswer, DecisionHead, DecisionJobSpec};
+use nihility_iq_engine::engine::{
+    Engine, EngineConfig, EngineEvent, EngineJobSpec, GenSummary, JobKind,
+};
 use nihility_iq_engine::sampler::SampleParams;
 use nihility_iq_engine::tokenizer::Tokenizer;
 use nihility_iq_engine::vision::{ImageInput, MultimodalRequest};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::oneshot;
 
 pub struct MmJobData {
     pub messages: Vec<Message>,
@@ -28,6 +33,44 @@ pub struct GenerateJob {
     pub stop: Vec<String>,
     pub cancel: Arc<AtomicBool>,
     pub out: UnboundedSender<DeltaMsg>,
+}
+
+#[derive(Debug)]
+pub struct DecisionHttpResult {
+    /// 决策答案
+    pub answer: DecisionAnswer,
+    /// 输入 token 数
+    pub input_tokens: usize,
+    /// 缓存命中 token 数
+    pub cached_prefix_tokens: usize,
+    /// 预填充毫秒
+    pub prefill_ms: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct DecisionFail {
+    /// 是否参数错误
+    pub bad_request: bool,
+    /// 错误说明
+    pub message: String,
+}
+
+pub struct DecisionHttpJob {
+    /// prompt 文本
+    pub prompt_text: String,
+    /// 输入图像
+    pub images: Arc<Vec<ImageInput>>,
+    /// 决策参数
+    pub spec: DecisionJobSpec,
+    /// 取消标志
+    pub cancel: Arc<AtomicBool>,
+    /// 结果回传
+    pub reply: oneshot::Sender<Result<DecisionHttpResult, DecisionFail>>,
+}
+
+pub enum WorkerJob {
+    Generate(GenerateJob),
+    SystemOne(DecisionHttpJob),
 }
 
 /// 服务指标快照。
@@ -65,17 +108,29 @@ pub struct MetricsSnapshot {
     pub ssd_cache_entries: usize,
 }
 
+enum JobSink {
+    Gen(UnboundedSender<DeltaMsg>),
+    Dec {
+        reply: Option<oneshot::Sender<Result<DecisionHttpResult, DecisionFail>>>,
+        answer: Option<DecisionAnswer>,
+    },
+}
+
 struct JobCtx {
-    out: UnboundedSender<DeltaMsg>,
+    sink: JobSink,
     rx: mpsc::Receiver<EngineEvent>,
     cancel: Arc<AtomicBool>,
     done: bool,
 }
 
-pub fn spawn_worker(opts: &ServeOptions) -> Result<Arc<AppState>, String> {
+pub fn spawn_worker(
+    opts: &ServeOptions,
+    heads: Vec<DecisionHead>,
+    head_map: BTreeMap<String, HeadSlotInfo>,
+) -> Result<Arc<AppState>, String> {
     let tok = Arc::new(Tokenizer::from_hf_dir(&opts.model_path).map_err(|e| e.message)?);
 
-    let (tx, rx) = mpsc::channel::<GenerateJob>();
+    let (tx, rx) = mpsc::channel::<WorkerJob>();
     let ready = Arc::new(AtomicBool::new(false));
     let metrics = Arc::new(Mutex::new(MetricsSnapshot::default()));
     let engine_cfg = EngineConfig {
@@ -95,12 +150,13 @@ pub fn spawn_worker(opts: &ServeOptions) -> Result<Arc<AppState>, String> {
 
     std::thread::Builder::new()
         .name("niq-engine".to_owned())
-        .spawn(move || run_engine_worker(&engine_cfg, &rx, &ready_c, &metrics_c))
+        .spawn(move || run_engine_worker(&engine_cfg, &rx, &ready_c, &metrics_c, heads))
         .map_err(|e| format!("启动推理线程失败: {e}"))?;
 
     Ok(Arc::new(AppState {
         ready,
         jobs: Arc::new(Mutex::new(tx)),
+        heads: head_map,
         metrics,
         tokenizer: tok,
         max_ctx: opts.max_ctx,
@@ -112,7 +168,7 @@ pub fn spawn_worker(opts: &ServeOptions) -> Result<Arc<AppState>, String> {
     }))
 }
 
-fn submit_one(engine: &mut Engine, job: GenerateJob, ctxs: &mut Vec<JobCtx>) {
+fn submit_generate(engine: &mut Engine, job: GenerateJob, ctxs: &mut Vec<JobCtx>) {
     let GenerateJob {
         prompt_ids,
         mm,
@@ -141,6 +197,7 @@ fn submit_one(engine: &mut Engine, job: GenerateJob, ctxs: &mut Vec<JobCtx>) {
     };
     let (tx, rx) = mpsc::channel::<EngineEvent>();
     let spec = EngineJobSpec {
+        kind: JobKind::Generate,
         prompt_ids,
         mm: mm_data,
         sample,
@@ -151,7 +208,7 @@ fn submit_one(engine: &mut Engine, job: GenerateJob, ctxs: &mut Vec<JobCtx>) {
     };
     match engine.enqueue_job(spec) {
         Ok(_) => ctxs.push(JobCtx {
-            out,
+            sink: JobSink::Gen(out),
             rx,
             cancel,
             done: false,
@@ -162,30 +219,140 @@ fn submit_one(engine: &mut Engine, job: GenerateJob, ctxs: &mut Vec<JobCtx>) {
     }
 }
 
+fn submit_decision(
+    engine: &mut Engine,
+    job: DecisionHttpJob,
+    sample: SampleParams,
+    ctxs: &mut Vec<JobCtx>,
+) {
+    let DecisionHttpJob {
+        prompt_text,
+        images,
+        spec: dspec,
+        cancel,
+        reply,
+    } = job;
+    let (prompt_ids, mm_data) = match engine.prepare_raw_mm(&prompt_text, &images) {
+        Ok(pair) => pair,
+        Err(e) => {
+            drop(reply.send(Err(DecisionFail {
+                bad_request: true,
+                message: e.message,
+            })));
+            return;
+        }
+    };
+    let (tx, rx) = mpsc::channel::<EngineEvent>();
+    let spec = EngineJobSpec {
+        kind: JobKind::Decision(dspec),
+        prompt_ids,
+        mm: mm_data,
+        sample,
+        max_new: 1,
+        stop: Vec::new(),
+        cancel: Arc::clone(&cancel),
+        out: tx,
+    };
+    match engine.enqueue_job(spec) {
+        Ok(_) => ctxs.push(JobCtx {
+            sink: JobSink::Dec {
+                reply: Some(reply),
+                answer: None,
+            },
+            rx,
+            cancel,
+            done: false,
+        }),
+        Err(e) => {
+            drop(reply.send(Err(DecisionFail {
+                bad_request: true,
+                message: e.message,
+            })));
+        }
+    }
+}
+
+fn send_job_failure(sink: &mut JobSink, msg: String) {
+    match sink {
+        JobSink::Gen(out) => drop(out.send(DeltaMsg::Failed { message: msg })),
+        JobSink::Dec { reply, .. } => {
+            if let Some(r) = reply.take() {
+                drop(r.send(Err(DecisionFail {
+                    bad_request: false,
+                    message: msg,
+                })));
+            }
+        }
+    }
+}
+
+fn handle_done(
+    ctx: &mut JobCtx,
+    metrics: &Arc<Mutex<MetricsSnapshot>>,
+    engine: &Engine,
+    summary: GenSummary,
+) {
+    match &mut ctx.sink {
+        JobSink::Gen(out) => drop(out.send(DeltaMsg::Done { summary })),
+        JobSink::Dec { reply, answer } => {
+            if let Some(r) = reply.take() {
+                let res = match answer.take() {
+                    Some(a) => Ok(DecisionHttpResult {
+                        answer: a,
+                        input_tokens: summary.prompt_tokens,
+                        cached_prefix_tokens: summary.cached_prefix_tokens,
+                        prefill_ms: summary.prefill_ms,
+                    }),
+                    None => Err(DecisionFail {
+                        bad_request: false,
+                        message: "决策任务缺少答案输出".to_owned(),
+                    }),
+                };
+                drop(r.send(res));
+            }
+        }
+    }
+    update_metrics(metrics, engine, &summary);
+    ctx.done = true;
+}
+
 fn drain_ctxs(ctxs: &mut Vec<JobCtx>, metrics: &Arc<Mutex<MetricsSnapshot>>, engine: &Engine) {
     for ctx in ctxs.iter_mut() {
+        if let JobSink::Dec { reply, .. } = &ctx.sink
+            && reply.as_ref().is_some_and(oneshot::Sender::is_closed)
+        {
+            ctx.cancel.store(true, Ordering::Relaxed);
+        }
         loop {
             match ctx.rx.try_recv() {
                 Ok(EngineEvent::Text { text, reasoning }) => {
-                    if ctx.out.send(DeltaMsg::Text { text, reasoning }).is_err() {
+                    if let JobSink::Gen(out) = &ctx.sink
+                        && out.send(DeltaMsg::Text { text, reasoning }).is_err()
+                    {
                         ctx.cancel.store(true, Ordering::Relaxed);
                         ctx.done = true;
                         break;
                     }
                 }
+                Ok(EngineEvent::Decision { output }) => {
+                    if let JobSink::Dec { answer, .. } = &mut ctx.sink {
+                        *answer = output.answer;
+                    }
+                }
                 Ok(EngineEvent::Done { summary }) => {
-                    drop(ctx.out.send(DeltaMsg::Done { summary }));
-                    update_metrics(metrics, engine, &summary);
-                    ctx.done = true;
+                    handle_done(ctx, metrics, engine, summary);
                     break;
                 }
                 Ok(EngineEvent::Failed { message }) => {
-                    drop(ctx.out.send(DeltaMsg::Failed { message }));
+                    send_job_failure(&mut ctx.sink, message);
                     ctx.done = true;
                     break;
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
+                    if matches!(ctx.sink, JobSink::Dec { .. }) {
+                        send_job_failure(&mut ctx.sink, "推理任务提前结束".to_owned());
+                    }
                     ctx.done = true;
                     break;
                 }
@@ -208,9 +375,10 @@ fn update_live_metrics(metrics: &Arc<Mutex<MetricsSnapshot>>, engine: &Engine) {
 
 fn run_engine_worker(
     cfg: &EngineConfig,
-    rx: &mpsc::Receiver<GenerateJob>,
+    rx: &mpsc::Receiver<WorkerJob>,
     ready: &AtomicBool,
     metrics: &Arc<Mutex<MetricsSnapshot>>,
+    heads: Vec<DecisionHead>,
 ) {
     let mut engine = match Engine::load(cfg) {
         Ok(e) => e,
@@ -222,6 +390,7 @@ fn run_engine_worker(
             return;
         }
     };
+    engine.set_decision_heads(heads);
     ready.store(true, Ordering::Relaxed);
     tracing::info!("推理引擎加载完成");
 
@@ -230,7 +399,12 @@ fn run_engine_worker(
     loop {
         loop {
             match rx.try_recv() {
-                Ok(job) => submit_one(&mut engine, job, &mut ctxs),
+                Ok(job) => match job {
+                    WorkerJob::Generate(j) => submit_generate(&mut engine, j, &mut ctxs),
+                    WorkerJob::SystemOne(j) => {
+                        submit_decision(&mut engine, j, cfg.sample, &mut ctxs);
+                    }
+                },
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     incoming_closed = true;
@@ -244,7 +418,12 @@ fn run_engine_worker(
                 break;
             }
             match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(job) => submit_one(&mut engine, job, &mut ctxs),
+                Ok(job) => match job {
+                    WorkerJob::Generate(j) => submit_generate(&mut engine, j, &mut ctxs),
+                    WorkerJob::SystemOne(j) => {
+                        submit_decision(&mut engine, j, cfg.sample, &mut ctxs);
+                    }
+                },
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -257,10 +436,8 @@ fn run_engine_worker(
                     m.worker_error = Some(e.message.clone());
                 }
                 ready.store(false, Ordering::Relaxed);
-                for ctx in &ctxs {
-                    drop(ctx.out.send(DeltaMsg::Failed {
-                        message: e.message.clone(),
-                    }));
+                for ctx in ctxs.iter_mut() {
+                    send_job_failure(&mut ctx.sink, e.message.clone());
                 }
                 tracing::error!(error = %e.message, "推理调度致命错误");
                 return;

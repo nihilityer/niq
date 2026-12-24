@@ -34,6 +34,7 @@
 - **内容链哈希**：每 token 编码 48 字节（`token_id` + 三维 `mRoPE` 位置 `pos3` + 视觉特征行 `SHA-256` 摘要，纯文本特征摘要为零），按 64-token 页链式 `SHA-256` 并另算非整页尾摘要。多模态只有 token 前缀、`pos3` 与图像特征都一致才命中，不同图片不会串缓存。快照文件名与去重键同时包含尾摘要。
 - **快照文件与 I/O**：固定 32B 头 + 256B 对齐 JSON 元数据（模型指纹、负载字节数、类型、页链与尾摘要 hex）+ 负载区。`.tmp` 写全并 `sync_all` 后原子 `rename` 发布；后台线程负责顺序写盘与多块并行定位读，引擎线程负责 L0 scatter，重启后扫描目录重建索引。
 - **恢复流程**：完整页优先挂接 GPU 热页（引用计数 +1），未命中的页分配私有页并由后台线程从 SSD 异步读入；部分尾页总是恢复到私有页。恢复期间其它槽位的 decode 继续推进。
+- **决策前向路径（SystemOne）**：`JobKind::Decision` 在 prompt prefill 完成后只从 `ps.x` 最后一行取 2048 维 `last_hidden`（存入 `SlotMeta.last_hidden`，BF16 转 F32 共 8KB），跳过 `lm_head` GEMV，在 CPU 上对激活槽位计算 `64×2048` 线性层与温度 softmax 后经 `EngineEvent::Decision` 返回，`completion_tokens = 0` 且不进入 `JobPhase::Decode`。调度器中全部 4 处 prompt 完成分支（冷 prefill 末块、驻留槽精确命中、轻量快照命中、全量快照恢复完成）统一走 `finish_prompt_done`。决策任务可读已有快照的部分前缀（`m.token_len < prompt_len`，保证最终 hidden 一定由真实 prefill 产出）但不写轻量或全量 SSD 快照，因此快照二进制格式与生成任务 `last_logits` 精确命中假设完全不变。决策 prompt 不套对话模板，使用 `Tokenizer::encode_special_aware` 解析 `<|vision_start|>`/`<|image_pad|>`/`<|vision_end|>` 后复用 `engine/mm.rs` 的图像展开与 mRoPE 组装逻辑。
 - **视觉特征缓存**：`ViT` 输出特征按输入图像像素与缩放参数的 `SHA-256` 在主机内存做 `LRU` 缓存（上限 512 MB / 64 张），同一图像再次输入时跳过视觉塔前向。续写 prefill 的 `pos3` 上传起点向下对齐到 4 的倍数。
 
 ## Level Zero 运行时加载

@@ -12,13 +12,83 @@ niq serve -m models/qwen4-35b-a3b --host 0.0.0.0 --port 8091 --model-id qwen4-35
 - `GET /v1/models`：模型列表。
 - `POST /v1/chat/completions`：对话补全，支持 `stream` SSE 流式、`image_url` 图像输入、`tools` / `tool_choice` 工具调用、`max_tokens` / `max_completion_tokens`、`temperature` 及 `chat_template_kwargs`（如 `enable_thinking`）。
 - `POST /v1/completions`：文本补全。
+- `POST /v1/systemone`：SystemOne 概率决策（需配置 `--decision-head-dir`），兼容 TypeSafe Jev 接口格式。
 - `GET /metrics`：运行指标。
 
-通过 `--api-key <key>` 或环境变量 `NIQ_API_KEY` 开启 Bearer 认证：请求头带 `Authorization: Bearer <key>`。`/v1/models` 与两个补全接口鉴权，`/health` 与 `/metrics` 供健康检查和监控不鉴权。
+通过 `--api-key <key>` 或环境变量 `NIQ_API_KEY` 开启 Bearer 认证：请求头带 `Authorization: Bearer <key>`。`/v1/models`、两个补全接口与 `/v1/systemone` 鉴权，`/health` 与 `/metrics` 供健康检查和监控不鉴权。`/v1/models` 除基础模型外还会列出已加载的决策头名称。
 
 ## 图像输入
 
 `messages[].content` 支持字符串或数组（`{"type":"text","text":"..."}`、`{"type":"image_url","image_url":{"url":"..."}}`，兼容 `{"type":"image","url":"..."}`）。图像 URL 支持 base64 `data:` URL、本地文件路径或 `file://` 路径（PNG/JPEG），不支持远程 `http(s)://` 图片地址。
+
+## SystemOne 概率决策接口（`POST /v1/systemone`）
+
+冻结 Qwen4-35B-A3B 主干只做一次 prefill，取 prompt 末尾 token（`[decision]:` 之后最后一个 token）经过 LM head 前的 2048 维 hidden state，过 CPU 线性头 `W [num_slots, 2048]` + `bias [num_slots]`，不调用 248,320 词表的 LM head、不进入 decode、不生成文本。激活槽位上的 logits 除以题型温度 `T` 后做 masked softmax。
+
+启动时指定决策头根目录（每个子目录是一个命名头，**目录名即请求中的 `model` 名称**）：
+
+```bash
+niq serve -m models/qwen4-35b-a3b --decision-head-dir models/decision-heads
+```
+
+头目录格式：
+
+- `<根目录>/<头名>/head.safetensors`：标准 safetensors，含 BF16 `weight`（形状 `[num_slots, 2048]`）与 BF16 `bias`（形状 `[num_slots]`）。
+- `<根目录>/<头名>/config.json`：
+  ```json
+  {
+    "format_version": 1,
+    "num_slots": 64,
+    "hidden_size": 2048,
+    "temperatures": {"noul": 1.0, "choice": 1.0, "score": 1.0},
+    "model_fingerprint": "<可选：绑定 niq 模型目录 config+index 的 SHA256，空串不绑定>",
+    "base_model": "Qwen/Qwen4-35B-A3B"
+  }
+  ```
+  当 `--decision-head-dir` 显式传入但目录不存在、为空、头文件损坏、维度/温度不合法或 `model_fingerprint` 非空且与当前模型不符时，`serve` 启动直接报错退出。未配置 `--decision-head-dir` 时调用 `/v1/systemone` 返回 HTTP 503。
+
+### 槽位与题型规则
+
+- `noul`：固定槽位 `0 = false`、`1 = true`，激活槽 `[0, 1]`。prompt 中选项按 `true` 描述、`false` 描述顺序渲染（与训练集一致）；`criteria` 可省略，默认 `true="Yes"`、`false="No"`。返回 `{"type":"noul","noul": p_true}`（无 `confidence`）。
+- `choice`：`criteria` 为选项键到描述的 map，槽位 `k` = JSON 请求中 `criteria` 的第 `k` 个键（按插入顺序保留，不排序），选项数须满足 `2 ≤ K ≤ num_slots`。prompt 中只输出位置字母 `A. 描述`（超过 26 个时按数据集规则为 `X26`、`X27`…）。返回 `{"type":"choice","choice":...,"probabilities":{...},"confidence":...}`，其中 `confidence = (p_max - 1/n) / (1 - 1/n)`。
+- `score`：`criteria` 为有序等级描述数组，槽位 `i` 对应第 `i` 级，等级数须满足 `2 ≤ L ≤ 10`。返回 `{"type":"score","score":Σ i·p_i,"confidence":...,"legend":{...},"probabilities":{...}}`，`confidence` 按等级距离加权 MAD 公式计算。
+- `state`：字符串原样使用；对象/数组按 `json.dumps(obj, ensure_ascii=False)` 等价格式（键保持插入顺序、分隔符 `", "` / `": "`）转成文本。`instructions` 同理。
+- 请求体编码：支持标准 `application/json`、官方 SDK 默认的 `Content-Encoding: zstd` 压缩 JSON 请求，以及 `multipart/form-data`（`name="request"` 的 JSON 部件 + 各二进制图片部件，JSON 内 `assets.<key>.part` 引用对应部件名，与官方 `typesafe_sdk` 默认行为完全一致）。官方 Python `TypeSafeClient` 无需额外参数即可直接调用本接口（`base_url` 指向服务根地址，如 `http://127.0.0.1:8091`）。请求体大小上限 32 MiB。
+- 图像输入支持以下方式：
+  1. 官方 `assets` 字段：`{"type":"image","format":"jpg","data_base64":"..."}`（`TypeSafe-Danger-Zone-Images` 头可带可不带，本地服务不强制）。图像按 `assets` 插入顺序排在 prompt 的 `[state]` 起始处；`state` 对象中值恰好等于某个 asset 键的引用字段会被剔除（自动还原 `{"context": ..., "image_0": ref}` 包装；若剔除后对象为空则 `state` 文本视为 `""`）。
+  2. 官方 `assets` 的 multipart `part` 引用（见上条 multipart 说明，`data_base64` 与 `part` 二选一，`part` 优先）。
+  3. niq 扩展字段 `images`：`["<本地路径 / file:// / data:image/...;base64,...>"]`，按数组顺序作为图像列表（与数据集 `images` 字段语义一致）。若同时传入两种字段，`images` 排在 `assets` 之前。不支持远程 `http(s)://` 图片。
+- 请求示例与响应示例：
+
+```bash
+curl http://127.0.0.1:8091/v1/systemone \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "systemone-general",
+    "state": "用户被重复扣款，情绪激动并要求立即退款。",
+    "questions": {
+      "billing": {"type": "noul", "instructions": "是否与账单扣费有关？"},
+      "route": {"type": "choice", "instructions": "应转给哪个部门？", "criteria": {"billing": "账务退款组", "tech": "技术支持组", "none": "无需转交"}},
+      "urgency": {"type": "score", "instructions": "紧急程度如何？", "criteria": ["低", "中", "高"]}
+    }
+  }'
+```
+
+```json
+{
+  "model": "systemone-general",
+  "answers": {
+    "billing": {"type": "noul", "noul": 0.97},
+    "route": {"type": "choice", "choice": "billing", "confidence": 0.9, "probabilities": {"billing": 0.94, "tech": 0.04, "none": 0.02}},
+    "urgency": {"type": "score", "score": 1.86, "confidence": 0.78, "legend": {"0": "低", "1": "中", "2": "高"}, "probabilities": {"0": 0.02, "1": 0.1, "2": 0.88}}
+  },
+  "usage": {"input_tokens": 310, "output_tokens": 0},
+  "request_id": "req-0000000000000001"
+}
+```
+
+- 同一请求中的多个 `questions` 共享 `state` 文本并并发进入连续批调度器，问题之间结果相互独立。精确命中驻留槽位 hidden 缓存时零 prefill 返回；只命中部分前缀快照时复用前缀并 prefill 后缀。决策任务本身不写 SSD 快照，避免产生没有 `last_logits` 的快照影响文本生成精确命中。
+- 错误返回：`model` 不存在、`questions` 为空（或 >256 个）、题型不支持（含 `box`）、选项/等级数量越界、base64/图像损坏、prompt 超上下文上限均返回 HTTP 400；未配置决策头返回 HTTP 503；鉴权失败返回 401。
 
 ## 工具调用（Function Calling）
 
@@ -62,6 +132,7 @@ curl http://127.0.0.1:8091/v1/chat/completions \
 | `--kv-pool-gb` | `0`（自动） | 共享分页 KV 池显存预算（GB）；池过小或剩余显存导致专家槽不足时启动报错 |
 | `--kv-cache-dir` | `~/.cache/nihility-iq/kv` | SSD 快照目录（遵循 `XDG_CACHE_HOME`，建议放 SSD 而非 `/tmp`） |
 | `--kv-cache-gb` | `32.0` | SSD 快照磁盘预算（GB），超出按 LRU 淘汰未引用文件；设 `0` 关闭 SSD 快照 |
+| `--decision-head-dir` | 未配置 | SystemOne 决策头根目录（子目录名作为 `model` 名） |
 
 ## 前缀缓存与多模态复用
 

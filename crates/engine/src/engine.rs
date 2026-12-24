@@ -2,8 +2,12 @@
 
 use crate::chat::{Message, TemplateOptions, encode_chat};
 
+mod decision_api;
 mod mm;
+mod types;
 use crate::config::ModelConfig;
+use crate::decision::DecisionHead;
+pub use crate::decision::{DecisionJobSpec, DecisionOutput, JobKind};
 use crate::error::EngineError;
 use crate::qwen4::Qwen4Model;
 use crate::sampler::SampleParams;
@@ -63,45 +67,7 @@ pub struct EngineConfig {
     pub kv_cache_gb: f64,
 }
 
-/// 结束原因。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FinishReason {
-    /// 命中结束 token 或停止串
-    Stop,
-    /// 达到生成长度上限
-    Length,
-    /// 调用方取消
-    Cancelled,
-}
-
-impl FinishReason {
-    /// 接口字符串形式。
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Stop => "stop",
-            Self::Length => "length",
-            Self::Cancelled => "cancelled",
-        }
-    }
-}
-
-/// 生成统计。
-#[derive(Debug, Clone, Copy)]
-pub struct GenSummary {
-    /// 提示 token 数
-    pub prompt_tokens: usize,
-    /// 生成 token 数
-    pub completion_tokens: usize,
-    /// 复用的前缀 token 数
-    pub cached_prefix_tokens: usize,
-    /// 预填充毫秒
-    pub prefill_ms: f64,
-    /// 解码毫秒
-    pub decode_ms: f64,
-    /// 结束原因
-    pub finish_reason: FinishReason,
-}
+pub use types::{FinishReason, GenSummary};
 
 /// 多模态已展开的 prefill 数据。
 #[derive(Debug, Clone)]
@@ -121,6 +87,11 @@ pub struct OwnedMmData {
 /// 调度事件。
 #[derive(Debug, Clone)]
 pub enum EngineEvent {
+    /// 决策前向结果
+    Decision {
+        /// 决策输出负载
+        output: DecisionOutput,
+    },
     /// 文本增量
     Text {
         /// 文本内容
@@ -143,6 +114,8 @@ pub enum EngineEvent {
 /// 并发调度任务输入。
 #[derive(Debug)]
 pub struct EngineJobSpec {
+    /// 任务种类
+    pub kind: JobKind,
     /// 提示 token
     pub prompt_ids: Vec<u32>,
     /// 多模态数据
@@ -168,6 +141,7 @@ pub struct Engine {
     max_batch: usize,
     image_token_id: u32,
     model_dir: PathBuf,
+    decision_heads: Vec<DecisionHead>,
     sched: Scheduler,
 }
 
@@ -222,6 +196,7 @@ impl Engine {
             max_batch: cfg.max_batch,
             image_token_id,
             model_dir: cfg.model_path.clone(),
+            decision_heads: Vec::new(),
             sched,
         })
     }
@@ -312,8 +287,12 @@ impl Engine {
     /// # Errors
     /// GPU 前向或分页池操作失败时返回错误。
     pub fn pump(&mut self) -> Result<bool, EngineError> {
-        self.sched
-            .pump(&mut self.model, &self.tok, self.prefill_chunk)
+        self.sched.pump(
+            &mut self.model,
+            &self.tok,
+            self.prefill_chunk,
+            &self.decision_heads,
+        )
     }
 
     /// 是否还有未完成任务。
@@ -353,6 +332,7 @@ impl Engine {
         let (tx, rx) = mpsc::channel::<EngineEvent>();
         let cancel = Arc::new(AtomicBool::new(false));
         let spec = EngineJobSpec {
+            kind: JobKind::Generate,
             prompt_ids,
             mm,
             sample: params.unwrap_or(self.default_sample),
@@ -379,6 +359,7 @@ impl Engine {
                         got_event = true;
                         summary = Some(s);
                     }
+                    Ok(EngineEvent::Decision { .. }) => {}
                     Ok(EngineEvent::Failed { message }) => {
                         got_event = true;
                         failure = Some(message);

@@ -2,6 +2,8 @@
 
 mod bench;
 mod commands;
+mod decision_cmd;
+mod decision_eval;
 mod error;
 mod model_dl;
 mod runtime_dl;
@@ -131,6 +133,14 @@ enum Command {
         /// KV 快照磁盘预算（GB，0 关闭）
         #[arg(long, default_value_t = 32.0)]
         kv_cache_gb: f64,
+        /// 决策头目录
+        #[arg(long)]
+        decision_head_dir: Option<PathBuf>,
+    },
+    /// 决策评测与导出
+    Decision {
+        #[command(flatten)]
+        args: decision_cmd::DecisionArgs,
     },
     /// 预填充与解码吞吐基准
     Bench {
@@ -285,6 +295,7 @@ fn run() -> Result<(), AppError> {
             images,
             reasoning_effort,
         }),
+        Command::Decision { args } => decision_cmd::run(&args),
         Command::Bench {
             model,
             pp,
@@ -311,6 +322,7 @@ fn run() -> Result<(), AppError> {
             prefill_chunk,
             kv_cache_dir,
             kv_cache_gb,
+            decision_head_dir,
         } => {
             let expert_cache_gb = model.vram_expert_gb;
             let opts = server::ServeOptions {
@@ -332,6 +344,7 @@ fn run() -> Result<(), AppError> {
                 kv_pool_gb: model.kv_pool_gb,
                 kv_cache_dir,
                 kv_cache_gb,
+                decision_head_dir,
             };
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(4)

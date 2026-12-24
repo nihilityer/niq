@@ -227,6 +227,55 @@ impl Tokenizer {
         })
     }
 
+    /// 编码控制标记。
+    ///
+    /// # Errors
+    /// 标记缺失时报错。
+    pub fn encode_special_aware(&self, text: &str) -> Result<Vec<u32>, EngineError> {
+        const NAMES: [&str; 10] = [
+            "<|endoftext|>",
+            "<|im_start|>",
+            "<|im_end|>",
+            "<think>",
+            "</think>",
+            "<tool_call>",
+            "</tool_call>",
+            "<|vision_start|>",
+            "<|image_pad|>",
+            "<|vision_end|>",
+        ];
+        let mut specials = Vec::with_capacity(NAMES.len());
+        for n in NAMES {
+            specials.push((n, self.special_id(n)?));
+        }
+        let mut out = Vec::new();
+        let mut rest = text;
+        while !rest.is_empty() {
+            let mut best: Option<(usize, u32, usize)> = None;
+            for (s, id) in &specials {
+                if let Some(pos) = rest.find(s)
+                    && best.as_ref().is_none_or(|(bp, _, _)| pos < *bp)
+                {
+                    best = Some((pos, *id, s.len()));
+                }
+            }
+            match best {
+                None => {
+                    out.extend(self.encode(rest)?);
+                    break;
+                }
+                Some((pos, id, len)) => {
+                    if pos > 0 {
+                        out.extend(self.encode(&rest[..pos])?);
+                    }
+                    out.push(id);
+                    rest = &rest[pos + len..];
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// 特殊 token 的编号。
     ///
     /// # Errors
