@@ -59,7 +59,10 @@ def write_safetensors_bf16(path: Path, arrays: dict):
         for b in blobs:
             f.write(b)
         f.flush()
-        os.fsync(f.fileno())
+        try:
+            os.fsync(f.fileno())
+        except OSError:
+            pass
     os.replace(tmp, target)
 
 
