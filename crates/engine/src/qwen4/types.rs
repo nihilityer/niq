@@ -38,7 +38,10 @@ pub const PART_STRIDE: usize = 272;
 pub const VOCAB: usize = 248320;
 
 pub const KV_PAGE_TOKENS: usize = 64;
+pub const KV_PAGE_SHIFT: i32 = 6;
 pub const CK_UNITS_PER_PAGE: usize = KV_PAGE_TOKENS / BLOCK_SIZE;
+pub const CK_PAGE_SHIFT: i32 = 4;
+pub const KV_XFER_TOKENS: usize = 8192;
 pub const MAX_BATCH_LIMIT: usize = 4;
 pub const GDN_LAYERS: usize = N_LAYERS - N_LAYERS / 4;
 pub const GDN_S_LAYER_BYTES: usize = GDN_V_HEADS * GDN_D * GDN_D * 4;

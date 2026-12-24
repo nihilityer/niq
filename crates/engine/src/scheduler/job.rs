@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 
 use crate::engine::{EngineEvent, FinishReason, OwnedMmData};
+use crate::qwen4::RestorePlan;
 use crate::sampler::{SampleParams, Sampler};
 use crate::tokenizer::{StreamDecoder, Tokenizer};
 
@@ -20,6 +21,7 @@ pub struct SpecialIds {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobPhase {
     Pending,
+    Restore,
     Prefill,
     Decode,
 }
@@ -141,7 +143,9 @@ impl RowOutputState {
 pub struct Job {
     pub id: u64,
     pub prompt: Vec<u32>,
+    pub is_multimodal: bool,
     pub mm: Option<OwnedMmData>,
+    pub restore: Option<RestorePlan>,
     pub cancel: Arc<AtomicBool>,
     pub out: mpsc::Sender<EngineEvent>,
     pub phase: JobPhase,

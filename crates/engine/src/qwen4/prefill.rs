@@ -114,7 +114,9 @@ impl Qwen4Model {
         self.slot_meta[slot].update_chain_digests();
         self.kv_pool.register_full_pages(&self.slot_meta[slot])?;
         self.prefill_wait_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        self.logits_row_to_f32(0)
+        let logits = self.logits_row_to_f32(0)?;
+        self.slot_meta[slot].last_logits = Some(logits.clone());
+        Ok(logits)
     }
 
     fn prefill_layers_chunk(

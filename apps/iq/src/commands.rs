@@ -188,6 +188,8 @@ pub fn make_engine_cfg(args: &ModelArgs, sample: SampleParams) -> Result<EngineC
         max_batch: 1,
         prefill_chunk: 8192,
         kv_pool_gb: args.kv_pool_gb,
+        kv_cache_dir: None,
+        kv_cache_gb: 0.0,
     })
 }
 

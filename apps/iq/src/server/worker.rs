@@ -51,6 +51,12 @@ pub struct MetricsSnapshot {
     pub last_hit_rate: f64,
     /// 工作线程错误信息
     pub worker_error: Option<String>,
+    /// GPU 页缓存命中 token 累计
+    pub gpu_hit_tokens: u64,
+    /// SSD 恢复命中 token 累计
+    pub ssd_hit_tokens: u64,
+    /// SSD 快照条目数
+    pub ssd_cache_entries: usize,
 }
 
 pub fn spawn_worker(opts: &ServeOptions) -> Result<Arc<AppState>, String> {
@@ -65,9 +71,11 @@ pub fn spawn_worker(opts: &ServeOptions) -> Result<Arc<AppState>, String> {
         expert_cache_gb: opts.expert_cache_gb,
         sample: opts.sample,
         seed: 42,
-        max_batch: 4,
-        prefill_chunk: 1024,
-        kv_pool_gb: 0.0,
+        max_batch: opts.max_batch,
+        prefill_chunk: opts.prefill_chunk,
+        kv_pool_gb: opts.kv_pool_gb,
+        kv_cache_dir: opts.kv_cache_dir.clone(),
+        kv_cache_gb: opts.kv_cache_gb,
     };
     let ready_c = Arc::clone(&ready);
     let metrics_c = Arc::clone(&metrics);
@@ -185,5 +193,9 @@ fn update_metrics(metrics: &Arc<Mutex<MetricsSnapshot>>, engine: &Engine, summar
         };
         m.last_cached_prefix_tokens = summary.cached_prefix_tokens;
         m.last_hit_rate = engine.hit_rate();
+        let sm = engine.scheduler_metrics();
+        m.gpu_hit_tokens = sm.gpu_hit_tokens;
+        m.ssd_hit_tokens = sm.ssd_hit_tokens;
+        m.ssd_cache_entries = sm.ssd_entries;
     }
 }

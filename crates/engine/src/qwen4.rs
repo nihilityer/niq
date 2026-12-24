@@ -12,7 +12,11 @@ mod experts;
 mod gdn;
 mod hc;
 mod hot_experts;
+mod kv_persist;
 mod kv_pool;
+mod kv_snap_fmt;
+mod kv_snap_io;
+mod kv_xfer;
 mod layer;
 mod model;
 mod moe;
@@ -23,6 +27,7 @@ mod prefill;
 mod qsa;
 mod scratch;
 mod slots;
+mod snap_store;
 mod types;
 mod vision_enc;
 mod vision_pre;
@@ -31,6 +36,8 @@ use vision_enc::VisionEncoder;
 mod weights;
 
 pub use experts::ExpertStore;
+pub use kv_persist::RestorePlan;
+pub use types::KV_PAGE_TOKENS;
 
 use bscratch::BScratch;
 use experts::DecodeExpertCache;
@@ -38,6 +45,7 @@ use kv_pool::PagedKvPool;
 use ple::PleStore;
 use scratch::PScratch;
 use slots::{SlotMeta, SlotStorage};
+use snap_store::KvSnapshotStore;
 use weights::{ModelWeights, Uploader};
 
 /// 单步性能统计。
@@ -86,6 +94,8 @@ pub struct Qwen4Model {
     pub(crate) kv_pool: PagedKvPool,
     pub(crate) slots_buf: SlotStorage,
     pub(crate) slot_meta: Vec<SlotMeta>,
+    pub(crate) snapshots: Option<KvSnapshotStore>,
+    pub(crate) next_restore_id: u64,
     pub(crate) h_ctrl: HostBuf,
     pub(crate) d_ctrl: DevBuf,
     pub(crate) d_gdn_heads: DevBuf,
@@ -178,5 +188,12 @@ impl Qwen4Model {
         self.h_ctrl
             .write_at_bytes(slot * 64, bytemuck::bytes_of(&gc))?;
         Ok(self.h_ctrl.offset_addr(slot * 64))
+    }
+}
+
+impl Drop for Qwen4Model {
+    fn drop(&mut self) {
+        self.shutdown_snapshots();
+        drop(self.queue.sync());
     }
 }

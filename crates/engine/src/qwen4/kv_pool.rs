@@ -9,6 +9,14 @@ use super::slots::SlotMeta;
 use super::types::*;
 use crate::error::EngineError;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KvTensorKind {
+    K,
+    V,
+    Ik,
+    Ck,
+}
+
 const fn bytes_per_pool_page(n_qsa: usize) -> usize {
     n_qsa
         * (QSA_KV_HEADS * KV_PAGE_TOKENS * QSA_HEAD_DIM * 2 * 2
@@ -37,6 +45,7 @@ pub struct PagedKvPool {
     pub n_qsa: usize,
     d_ptable: DevBuf,
     h_ptable: HostBuf,
+    pub staging_host: HostBuf,
     refcount: Vec<u32>,
     free_list: Vec<u32>,
     cache_of_digest: HashMap<[u8; 32], u32>,
@@ -98,6 +107,7 @@ impl PagedKvPool {
         let d_ptable = ctx.alloc_device(ptable_bytes)?;
         let mut h_ptable = ctx.alloc_host(ptable_bytes)?;
         h_ptable.slice_mut::<i32>()?.fill(0);
+        let staging_host = ctx.alloc_host(KV_XFER_TOKENS * 1024)?;
         Ok(Self {
             k,
             v,
@@ -109,6 +119,7 @@ impl PagedKvPool {
             n_qsa,
             d_ptable,
             h_ptable,
+            staging_host,
             refcount: vec![0; total_pages],
             free_list: (0..total_pages)
                 .rev()
@@ -367,5 +378,53 @@ impl PagedKvPool {
         }
         meta.chain_digests.clear();
         Ok(())
+    }
+}
+impl PagedKvPool {
+    pub fn kind_params(
+        &self,
+        qi: usize,
+        kind: KvTensorKind,
+    ) -> (usize, usize, usize, usize, i32, usize) {
+        match kind {
+            KvTensorKind::K => (
+                self.k_addr(qi),
+                QSA_HEAD_DIM,
+                QSA_KV_HEADS,
+                KV_PAGE_TOKENS,
+                KV_PAGE_SHIFT,
+                self.pool_tokens,
+            ),
+            KvTensorKind::V => (
+                self.v_addr(qi),
+                QSA_HEAD_DIM,
+                QSA_KV_HEADS,
+                KV_PAGE_TOKENS,
+                KV_PAGE_SHIFT,
+                self.pool_tokens,
+            ),
+            KvTensorKind::Ik => (
+                self.ik_addr(qi),
+                128,
+                1,
+                KV_PAGE_TOKENS,
+                KV_PAGE_SHIFT,
+                self.pool_tokens,
+            ),
+            KvTensorKind::Ck => (
+                self.ck_addr(qi),
+                128,
+                1,
+                CK_UNITS_PER_PAGE,
+                CK_PAGE_SHIFT,
+                self.total_pages * CK_UNITS_PER_PAGE,
+            ),
+        }
+    }
+}
+
+impl PagedKvPool {
+    pub fn cached_page(&self, digest: &[u8; 32]) -> Option<u32> {
+        self.cache_of_digest.get(digest).copied()
     }
 }

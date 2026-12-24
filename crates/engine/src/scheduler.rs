@@ -1,6 +1,8 @@
 //! 分块 prefill 与批解码交错的连续批调度器。
 
+mod admit;
 mod job;
+mod restore;
 
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -24,6 +26,8 @@ pub struct Scheduler {
     b_used: usize,
     prefill_cursor: usize,
     decode_busy_ms: f64,
+    gpu_hit_tokens: u64,
+    ssd_hit_tokens: u64,
 }
 
 impl std::fmt::Debug for Scheduler {
@@ -47,6 +51,8 @@ impl Scheduler {
             b_used: 0,
             prefill_cursor: 0,
             decode_busy_ms: 0.0,
+            gpu_hit_tokens: 0,
+            ssd_hit_tokens: 0,
         }
     }
 
@@ -70,7 +76,9 @@ impl Scheduler {
         self.jobs.push(Job {
             id,
             prompt: spec.prompt_ids,
+            is_multimodal: spec.mm.is_some(),
             mm: spec.mm,
+            restore: None,
             cancel: spec.cancel,
             out: spec.out,
             phase: JobPhase::Pending,
@@ -92,6 +100,8 @@ impl Scheduler {
         self.b_used = 0;
         self.prefill_cursor = 0;
         self.decode_busy_ms = 0.0;
+        self.gpu_hit_tokens = 0;
+        self.ssd_hit_tokens = 0;
     }
 
     pub const fn active_and_batch(&self) -> (usize, usize) {
@@ -100,6 +110,10 @@ impl Scheduler {
 
     pub const fn decode_busy_ms(&self) -> f64 {
         self.decode_busy_ms
+    }
+
+    pub const fn cache_hits(&self) -> (u64, u64) {
+        (self.gpu_hit_tokens, self.ssd_hit_tokens)
     }
 
     fn job_idx_by_id(&self, id: u64) -> Option<usize> {
@@ -146,6 +160,9 @@ impl Scheduler {
             }
             if self.slot_jobs.iter().flatten().any(|&jid| jid == id) {
                 let slot = job.slot;
+                if job.error.is_none() && !job.is_multimodal && model.slot_pos(slot) >= 16 {
+                    let _ = model.save_slot_snapshot(slot)?;
+                }
                 self.detach_slot(model, slot)?;
             }
             self.jobs.remove(idx);
@@ -234,65 +251,6 @@ impl Scheduler {
         Ok(())
     }
 
-    fn assign_slots(&mut self, model: &mut Qwen4Model, tok: &Tokenizer) -> Result<(), EngineError> {
-        let mut guard = 0usize;
-        while self.b_used < model.max_batch {
-            guard += 1;
-            if guard > model.max_batch * 32 {
-                break;
-            }
-            let Some(pidx) = self.jobs.iter().position(|j| j.phase == JobPhase::Pending) else {
-                break;
-            };
-            let slot = self.b_used;
-            let (prompt_len, reused_parked, exact_logits) = {
-                let j = &self.jobs[pidx];
-                let pm = j.mm.is_none()
-                    && !model.slot_meta[slot].mrope_present
-                    && !model.slot_meta[slot].history.is_empty()
-                    && model.slot_meta[slot].history.len() <= j.prompt.len()
-                    && j.prompt.starts_with(&model.slot_meta[slot].history);
-                if pm {
-                    let r = model.slot_pos(slot);
-                    let lg = if r == j.prompt.len() {
-                        model.slot_last_logits(slot).map(<[f32]>::to_vec)
-                    } else {
-                        None
-                    };
-                    (j.prompt.len(), Some(r), lg)
-                } else {
-                    (j.prompt.len(), None, None)
-                }
-            };
-            if let Some(reused) = reused_parked {
-                self.jobs[pidx].cached_prefix = reused;
-                self.jobs[pidx].slot = slot;
-                self.slot_jobs[slot] = Some(self.jobs[pidx].id);
-                self.b_used += 1;
-                if reused == prompt_len {
-                    let lg = exact_logits.ok_or_else(|| EngineError::new("驻留槽缺少 logits"))?;
-                    self.jobs[pidx].phase = JobPhase::Decode;
-                    let j = &mut self.jobs[pidx];
-                    j.finish = j.state.consume_logits(&lg, tok, &j.out);
-                } else {
-                    self.jobs[pidx].phase = JobPhase::Prefill;
-                }
-            } else {
-                model.release_and_clear_slot(slot)?;
-                let id = self.jobs[pidx].id;
-                self.jobs[pidx].phase = JobPhase::Prefill;
-                self.jobs[pidx].slot = slot;
-                self.slot_jobs[slot] = Some(id);
-                self.b_used += 1;
-            }
-            self.compact_slots(model)?;
-            if self.jobs.iter().any(|j| j.should_stop()) {
-                self.reap_finished(model)?;
-            }
-        }
-        Ok(())
-    }
-
     fn prefill_job_ids(&mut self) -> Vec<u64> {
         let mut v = Vec::new();
         for s in self.b_decode..self.b_used {
@@ -374,9 +332,13 @@ impl Scheduler {
                 self.prefill_cursor = self.prefill_cursor.wrapping_add(1);
                 if model.slot_pos(slot) >= prompt_len {
                     self.jobs[idx].phase = JobPhase::Decode;
+                    let is_mm = self.jobs[idx].is_multimodal;
+                    if !is_mm && model.slot_pos(slot) >= 16 {
+                        let _ = model.save_slot_snapshot(slot)?;
+                    }
                     let j = &mut self.jobs[idx];
                     j.finish = j.state.consume_logits(&logits, tok, &j.out);
-                    self.jobs[idx].mm = None;
+                    j.mm = None;
                 }
             }
             self.compact_slots(model)?;
@@ -438,9 +400,12 @@ impl Scheduler {
         tok: &Tokenizer,
         chunk_cfg: usize,
     ) -> Result<bool, EngineError> {
+        model.poll_snap_acks()?;
         self.mark_cancelled();
         self.reap_finished(model)?;
+        self.progress_restores(model, tok)?;
         self.assign_slots(model, tok)?;
+        self.progress_restores(model, tok)?;
         self.step_prefill(model, tok, chunk_cfg)?;
         self.step_decode(model, tok)?;
         self.mark_cancelled();

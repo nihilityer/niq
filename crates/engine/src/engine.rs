@@ -30,6 +30,12 @@ pub struct SchedulerMetrics {
     pub pool_pages_cached: usize,
     /// 解码占用毫秒
     pub decode_busy_ms: f64,
+    /// GPU 页缓存命中 token 数
+    pub gpu_hit_tokens: u64,
+    /// SSD 恢复命中 token 数
+    pub ssd_hit_tokens: u64,
+    /// SSD 快照条目数
+    pub ssd_entries: usize,
 }
 
 /// 引擎配置。
@@ -51,6 +57,10 @@ pub struct EngineConfig {
     pub prefill_chunk: usize,
     /// KV 分页池显存预算（GB，0 为自动）
     pub kv_pool_gb: f64,
+    /// KV 快照目录（可选）
+    pub kv_cache_dir: Option<PathBuf>,
+    /// KV 快照磁盘预算（GB，0 关闭）
+    pub kv_cache_gb: f64,
 }
 
 /// 结束原因。
@@ -196,6 +206,8 @@ impl Engine {
             cfg.expert_cache_gb,
             cfg.max_batch,
             cfg.kv_pool_gb,
+            cfg.kv_cache_dir.clone(),
+            cfg.kv_cache_gb,
         )?;
         let sched = Scheduler::new(cfg.max_batch, cfg.seed, special_ids);
         Ok(Self {
@@ -319,6 +331,9 @@ impl Engine {
             pool_pages_free,
             pool_pages_cached,
             decode_busy_ms: self.sched.decode_busy_ms(),
+            gpu_hit_tokens: self.sched.cache_hits().0,
+            ssd_hit_tokens: self.sched.cache_hits().1,
+            ssd_entries: self.model.snap_entry_count(),
         }
     }
 

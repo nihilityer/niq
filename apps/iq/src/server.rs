@@ -45,6 +45,16 @@ pub struct ServeOptions {
     pub api_key: Option<String>,
     /// 默认采样参数
     pub sample: SampleParams,
+    /// 最大并发批大小
+    pub max_batch: usize,
+    /// prefill 分块 token 数
+    pub prefill_chunk: usize,
+    /// KV 分页池预算
+    pub kv_pool_gb: f64,
+    /// KV 快照目录
+    pub kv_cache_dir: Option<PathBuf>,
+    /// KV 快照预算
+    pub kv_cache_gb: f64,
 }
 
 struct AppState {

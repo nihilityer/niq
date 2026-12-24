@@ -119,6 +119,18 @@ enum Command {
         /// 默认 Top-P
         #[arg(long, default_value_t = 0.95)]
         top_p: f32,
+        /// 最大并发批大小（1..=4）
+        #[arg(long, default_value_t = 4)]
+        max_batch: usize,
+        /// prefill 分块 token 数
+        #[arg(long, default_value_t = 1024)]
+        prefill_chunk: usize,
+        /// KV 快照目录
+        #[arg(long)]
+        kv_cache_dir: Option<PathBuf>,
+        /// KV 快照磁盘预算（GB，0 关闭）
+        #[arg(long, default_value_t = 32.0)]
+        kv_cache_gb: f64,
     },
     /// 预填充与解码吞吐基准
     Bench {
@@ -295,6 +307,10 @@ fn run() -> Result<(), AppError> {
             temp,
             top_k,
             top_p,
+            max_batch,
+            prefill_chunk,
+            kv_cache_dir,
+            kv_cache_gb,
         } => {
             let expert_cache_gb = model.vram_expert_gb;
             let opts = server::ServeOptions {
@@ -311,6 +327,11 @@ fn run() -> Result<(), AppError> {
                     top_p,
                     min_p: 0.0,
                 },
+                max_batch,
+                prefill_chunk,
+                kv_pool_gb: model.kv_pool_gb,
+                kv_cache_dir,
+                kv_cache_gb,
             };
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(4)

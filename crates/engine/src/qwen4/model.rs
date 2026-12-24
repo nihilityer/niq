@@ -10,9 +10,11 @@ use super::Qwen4Model;
 use super::bscratch::BScratch;
 use super::experts::ExpertStore;
 use super::kv_pool::PagedKvPool;
+use super::kv_snap_fmt::model_fingerprint;
 use super::ple::PleStore;
 use super::scratch::PScratch;
 use super::slots::{SlotMeta, SlotStorage};
+use super::snap_store::KvSnapshotStore;
 use super::types::*;
 use super::weights::{Uploader, layer_prefix, load_weights};
 
@@ -37,6 +39,7 @@ pub const fn qsa_index(layer: usize) -> usize {
 }
 
 impl Qwen4Model {
+    #[allow(clippy::too_many_arguments, reason = "模型与快照缓存配置参数")]
     pub fn load(
         model_path: &std::path::Path,
         cfg: ModelConfig,
@@ -44,6 +47,8 @@ impl Qwen4Model {
         expert_cache_gb: f64,
         max_batch: usize,
         kv_pool_gb: f64,
+        kv_cache_dir: Option<std::path::PathBuf>,
+        kv_cache_gb: f64,
     ) -> Result<Self, EngineError> {
         if !(1..=MAX_BATCH_LIMIT).contains(&max_batch) {
             return Err(EngineError::new(format!(
@@ -76,6 +81,8 @@ impl Qwen4Model {
         let ps = PScratch::new(&ctx, chunk_cap)?;
         let bs = BScratch::new(&ctx, max_batch)?;
         let kv_pool = PagedKvPool::new(&ctx, kv_stride, max_batch, cfg.n_layer / 4, kv_pool_gb)?;
+        let model_fp = model_fingerprint(model_path)?;
+        let snapshots = KvSnapshotStore::open(kv_cache_dir, kv_cache_gb, model_fp, kv_stride)?;
         let slots_buf = SlotStorage::new(&ctx, max_batch)?;
 
         let vision_enc = match cfg.vision {
@@ -136,6 +143,8 @@ impl Qwen4Model {
             kv_pool,
             slots_buf,
             slot_meta,
+            snapshots,
+            next_restore_id: 1,
             h_ctrl,
             d_ctrl,
             d_gdn_heads,
