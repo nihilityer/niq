@@ -2,6 +2,9 @@
 
 mod respond;
 pub mod stream;
+mod tool_choice;
+
+use tool_choice::resolve_tool_choice;
 pub mod types;
 mod worker;
 
@@ -280,13 +283,16 @@ async fn chat_completions(
     if req.reasoning_effort.is_some() {
         kw.reasoning_effort = req.reasoning_effort.clone();
     }
-    let no_tools =
-        matches!(req.tool_choice.as_ref(), Some(types::ToolChoiceField::Mode(m)) if m == "none");
-    let tools_opt = if no_tools { None } else { req.tools.clone() };
+    let resolved = match resolve_tool_choice(req.tools.clone(), req.tool_choice.as_ref()) {
+        Ok(r) => r,
+        Err(msg) => return err_resp(StatusCode::BAD_REQUEST, msg, "invalid_request_error"),
+    };
+    let tools_opt = resolved.tools.clone();
     let opts = TemplateOptions {
         enable_thinking: kw.enable_thinking,
         reasoning_effort: kw.reasoning_effort,
         tools: tools_opt.clone(),
+        forced_tool: resolved.forced_tool,
     };
     let mut image_sources: Vec<String> = Vec::new();
     for m in &req.messages {
@@ -350,6 +356,8 @@ async fn chat_completions(
                 .unwrap_or(false),
             mode: StreamMode::Chat,
             tools: tools_opt,
+            forced_prefix: resolved.forced_prefix,
+            single_tool_only: resolved.single_tool_only,
         },
     )
     .await
@@ -410,6 +418,8 @@ async fn completions(
                 .unwrap_or(false),
             mode: StreamMode::Completion,
             tools: None,
+            forced_prefix: None,
+            single_tool_only: false,
         },
     )
     .await

@@ -207,6 +207,7 @@ pub fn chat(args: ChatArgs) -> Result<(), AppError> {
         enable_thinking: if args.no_think { Some(false) } else { None },
         reasoning_effort: args.reasoning_effort.clone(),
         tools: None,
+        forced_tool: None,
     };
     let use_ansi = io::stdout().is_terminal();
     let mut messages: Vec<Message> = Vec::new();

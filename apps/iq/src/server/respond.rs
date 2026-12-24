@@ -23,6 +23,8 @@ pub struct StreamSetup {
     pub include_usage: bool,
     pub mode: StreamMode,
     pub tools: Option<Vec<serde_json::Value>>,
+    pub forced_prefix: Option<String>,
+    pub single_tool_only: bool,
 }
 
 pub(super) async fn respond(state: &AppState, setup: StreamSetup) -> Response {
@@ -34,11 +36,15 @@ pub(super) async fn respond(state: &AppState, setup: StreamSetup) -> Response {
             mode: setup.mode,
             include_usage: setup.include_usage,
             tools: setup.tools.clone(),
+            forced_prefix: setup.forced_prefix.clone(),
+            single_tool_only: setup.single_tool_only,
         };
         let s = ChannelStream::new(setup.rx, setup.cancel, meta);
         return Sse::new(s).into_response();
     }
     let tools = setup.tools.clone();
+    let forced_prefix = setup.forced_prefix.clone();
+    let single_tool_only = setup.single_tool_only;
     match await_full(setup.rx).await {
         Ok((content, reasoning, summary)) => {
             let usage = Usage {
@@ -50,7 +56,15 @@ pub(super) async fn respond(state: &AppState, setup: StreamSetup) -> Response {
             let id = next_req_id(state);
             match setup.mode {
                 StreamMode::Chat => {
-                    let parsed = parse_output(&content, tools.as_deref());
+                    let parse_input = match &forced_prefix {
+                        Some(prefix) => format!("{prefix}{content}"),
+                        None => content.clone(),
+                    };
+                    let mut parsed = parse_output(&parse_input, tools.as_deref());
+                    if single_tool_only && !parsed.calls.is_empty() {
+                        parsed.calls.truncate(1);
+                        parsed.incomplete = false;
+                    }
                     let has_calls = !parsed.calls.is_empty();
                     let tool_calls = if has_calls {
                         Some(

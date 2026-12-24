@@ -2,9 +2,21 @@
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+mod schema;
+
+use schema::ToolSchemas;
+
+/// 强制工具调用方式。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForcedTool {
+    /// 任意工具
+    Any,
+    /// 指定函数
+    Named(String),
+}
 
 const OPEN_TAG: &str = "<tool_call>";
 const CLOSE_TAG: &str = "</tool_call>";
@@ -51,81 +63,6 @@ pub enum StreamToolEvent {
     Text(String),
     /// 完整工具调用
     Call(ParsedToolCall),
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct FuncMeta {
-    name: String,
-    #[serde(default)]
-    parameters: Option<ParamsMeta>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct ParamsMeta {
-    #[serde(default)]
-    properties: HashMap<String, PropMeta>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct PropMeta {
-    #[serde(default)]
-    r#type: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct ToolItem {
-    #[serde(default)]
-    function: Option<FuncMeta>,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    parameters: Option<ParamsMeta>,
-}
-
-#[derive(Debug, Default)]
-struct ToolSchemas {
-    map: HashMap<String, HashMap<String, Option<String>>>,
-}
-
-impl ToolSchemas {
-    fn from_tools(tools: &[Value]) -> Self {
-        let mut map = HashMap::new();
-        for t in tools {
-            let Ok(item) = serde_json::from_value::<ToolItem>(t.clone()) else {
-                continue;
-            };
-            let meta = if let Some(f) = item.function {
-                Some(f)
-            } else if let Some(name) = item.name {
-                Some(FuncMeta {
-                    name,
-                    parameters: item.parameters,
-                })
-            } else {
-                None
-            };
-            if let Some(m) = meta {
-                let props = m
-                    .parameters
-                    .map(|p| {
-                        p.properties
-                            .into_iter()
-                            .map(|(k, v)| (k, v.r#type))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                map.insert(m.name, props);
-            }
-        }
-        Self { map }
-    }
-
-    fn param_type(&self, func: &str, param: &str) -> Option<&str> {
-        self.map
-            .get(func)
-            .and_then(|m| m.get(param))
-            .and_then(Option::as_deref)
-    }
 }
 
 #[derive(Deserialize)]
@@ -248,6 +185,12 @@ fn tool_schemas(tools: Option<&[Value]>) -> Option<ToolSchemas> {
     tools.filter(|t| !t.is_empty()).map(ToolSchemas::from_tools)
 }
 
+/// 工具列表是否包含指定函数。
+#[must_use]
+pub fn has_tool(tools: &[Value], name: &str) -> bool {
+    ToolSchemas::from_tools(tools).contains(name)
+}
+
 /// 解析完整生成文本中的工具调用块。
 #[must_use]
 pub fn parse_output(content: &str, tools: Option<&[Value]>) -> ParsedToolOutput {
@@ -261,6 +204,7 @@ pub fn parse_output(content: &str, tools: Option<&[Value]>) -> ParsedToolOutput 
 
     let mut calls = Vec::new();
     let mut first_pos: Option<usize> = None;
+    let mut unclosed_pos: Option<usize> = None;
     let mut rest = content;
     let mut offset = 0usize;
     let mut incomplete = false;
@@ -285,11 +229,20 @@ pub fn parse_output(content: &str, tools: Option<&[Value]>) -> ParsedToolOutput 
             offset += step;
         } else {
             incomplete = true;
+            unclosed_pos = Some(open_abs);
             break;
         }
     }
 
     if calls.is_empty() {
+        if incomplete {
+            let end = unclosed_pos.unwrap_or(content.len());
+            return ParsedToolOutput {
+                content: content[..end].to_owned(),
+                calls: Vec::new(),
+                incomplete: true,
+            };
+        }
         let fallback = parse_fallback(content, &schemas);
         if !fallback.calls.is_empty() {
             return fallback;
@@ -297,7 +250,7 @@ pub fn parse_output(content: &str, tools: Option<&[Value]>) -> ParsedToolOutput 
         return ParsedToolOutput {
             content: content.to_owned(),
             calls: Vec::new(),
-            incomplete,
+            incomplete: false,
         };
     }
 
@@ -381,6 +334,12 @@ impl ToolStreamParser {
     #[must_use]
     pub const fn enabled(&self) -> bool {
         self.schemas.is_some()
+    }
+
+    /// 预填提示已包含的前缀。
+    pub fn prime(&mut self, prefix: &str) {
+        self.buf.push_str(prefix);
+        drop(self.drain(false));
     }
 
     /// 是否输出过调用。

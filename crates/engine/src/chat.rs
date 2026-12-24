@@ -2,6 +2,7 @@
 
 use crate::error::EngineError;
 use crate::tokenizer::Tokenizer;
+use crate::tool_call::ForcedTool;
 use serde::{Deserialize, Serialize};
 
 /// 文本片段。
@@ -150,6 +151,8 @@ pub struct TemplateOptions {
     pub reasoning_effort: Option<String>,
     /// 工具列表
     pub tools: Option<Vec<serde_json::Value>>,
+    /// 强制工具调用
+    pub forced_tool: Option<ForcedTool>,
 }
 
 /// 模板片段。
@@ -422,8 +425,21 @@ pub(crate) fn render_segments(
     b.special(tok, "<|im_start|>")?;
     b.text("assistant\n");
     b.special(tok, "<think>")?;
-    if effort == "off" {
+    if effort == "off" || opts.forced_tool.is_some() {
         b.special(tok, "</think>")?;
+    }
+    match opts.forced_tool.as_ref() {
+        Some(ForcedTool::Any) => {
+            b.special(tok, "<tool_call>")?;
+            b.text("\n");
+        }
+        Some(ForcedTool::Named(name)) => {
+            b.special(tok, "<tool_call>")?;
+            b.text("\n<function=");
+            b.text(name);
+            b.text(">\n");
+        }
+        None => {}
     }
 
     Ok(b.segs)

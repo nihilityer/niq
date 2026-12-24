@@ -61,6 +61,10 @@ pub struct StreamMeta {
     pub include_usage: bool,
     /// 工具描述列表
     pub tools: Option<Vec<serde_json::Value>>,
+    /// 预填工具前缀
+    pub forced_prefix: Option<String>,
+    /// 仅保留单次调用
+    pub single_tool_only: bool,
 }
 
 /// 带取消保护的 SSE 流。
@@ -74,6 +78,7 @@ pub struct ChannelStream {
     done_sent: bool,
     tool_parser: Option<ToolStreamParser>,
     tool_index: usize,
+    single_tool_only: bool,
     queue: VecDeque<Result<Event, Infallible>>,
 }
 
@@ -82,11 +87,15 @@ impl ChannelStream {
     #[must_use]
     pub fn new(rx: UnboundedReceiver<DeltaMsg>, cancel: Arc<AtomicBool>, meta: StreamMeta) -> Self {
         let tool_parser = if matches!(meta.mode, StreamMode::Chat) {
-            let p = ToolStreamParser::new(meta.tools.as_deref());
+            let mut p = ToolStreamParser::new(meta.tools.as_deref());
+            if let Some(prefix) = meta.forced_prefix.as_deref() {
+                p.prime(prefix);
+            }
             if p.enabled() { Some(p) } else { None }
         } else {
             None
         };
+        let single_tool_only = meta.single_tool_only;
         Self {
             rx,
             cancel,
@@ -96,6 +105,7 @@ impl ChannelStream {
             done_sent: false,
             tool_parser,
             tool_index: 0,
+            single_tool_only,
             queue: VecDeque::new(),
         }
     }
@@ -250,6 +260,9 @@ impl ChannelStream {
         match ev {
             StreamToolEvent::Text(t) => self.handle_text(t, false),
             StreamToolEvent::Call(c) => {
+                if self.single_tool_only && self.tool_index >= 1 {
+                    return;
+                }
                 let args_json = c.arguments_json();
                 let role = if self.role_sent {
                     None

@@ -78,7 +78,6 @@ pub enum ToolChoiceField {
     /// 字符串模式
     Mode(String),
     /// 指定工具对象
-    #[allow(dead_code, reason = "仅用于反序列化匹配工具选择类型")]
     Named(serde_json::Value),
 }
 

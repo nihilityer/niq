@@ -24,7 +24,7 @@ niq serve -m models/qwen4-35b-a3b --host 0.0.0.0 --port 8091 --model-id qwen4-35
 
 `/v1/chat/completions` 支持 OpenAI 风格的函数工具：
 
-- **请求参数**：`tools` 接受标准 `[{"type":"function","function":{"name":"...","description":"...","parameters":{...}}}]`，也兼容裸函数 schema 字典；`tool_choice` 支持 `"auto"`（默认）与 `"none"`（不向模板注入工具，也不解析工具输出），其他取值照常注入并解析。`parallel_tool_calls` 等未声明字段会被忽略，模型本身支持一次生成多个工具调用。
+- **请求参数**：`tools` 接受标准 `[{"type":"function","function":{"name":"...","description":"...","parameters":{...}}}]`，也兼容裸函数 schema 字典；`tool_choice` 支持 `"auto"`（默认，模型自行决定是否调用）、`"none"`（不向模板注入工具，也不解析工具输出）、`"required"`（强制至少调用一个工具，非流式与流式均生效）以及 `{"type":"function","function":{"name":"函数名"}}`（强制只调用指定函数一次）。`required` 与指定函数通过在提示末尾预填 `<tool_call>`（或 `<function=函数名>`）前缀实现模型级强制调用；若开启思考会立即闭合空思考块直接生成参数。当强制调用时 `tools` 为空、函数名不在 `tools` 中或 `tool_choice` 取值非法时返回 HTTP 400。`parallel_tool_calls` 等未声明字段会被忽略，`auto` 下模型本身支持一次生成多个工具调用。
 - **非流式响应**：调用工具时 `message.tool_calls` 形如 `[{"id":"call_...","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"杭州\"}"}}]`，参数值按工具 schema 中的 `type` 转换（`string` 保留原始字符串，其余优先解析为 JSON 数字/布尔/数组/对象），`arguments` 为紧凑 JSON 字符串；`message.content` 为工具块前的正文（无正文时为 `null`），`finish_reason` 为 `"tool_calls"`。若生成在工具块中途被长度截断，则不输出该不完整调用并保留 `"length"`。
 - **流式响应**：工具调用通过 `delta.tool_calls` 下发，每项包含 `index`、`id`（该调用首帧）、`type`（首帧）与 `function`（`name` 与 `arguments`）。当前实现将每个完整调用合并为一个增量帧下发完整参数 JSON 串，客户端按 `index` 拼接 `arguments` 即可；`finish_reason` 同样为 `"tool_calls"`，工具标记本身不会出现在 `delta.content` 中。
 - **多轮工具结果回传**：assistant 历史消息中的 `function.arguments` 支持 OpenAI 标准 JSON 字符串（服务端反序列化为对象）或 JSON 对象；工具结果消息使用 `{"role":"tool","tool_call_id":"call_...","content":"..."}`，服务端按最近一次 assistant `tool_calls` 的编号顺序排列工具结果（无法匹配编号时保持原顺序）。
