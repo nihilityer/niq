@@ -151,7 +151,10 @@ async fn health(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
-async fn models(State(state): State<Arc<AppState>>) -> Response {
+async fn models(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Some(r) = auth_guard(&state, &headers) {
+        return r;
+    }
     Json(ModelsResponse {
         object: "list",
         data: vec![ModelItem {

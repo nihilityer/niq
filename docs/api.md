@@ -14,7 +14,7 @@ niq serve -m models/qwen4-35b-a3b --port 8091 --model-id qwen4-35b-a3b
 - `POST /v1/completions`：文本补全。
 - `GET /metrics`：运行指标（累计提示/生成 token、最近 prefill/decode 吞吐、当前活跃请求数与解码批大小、前缀缓存命中统计等，见下表）。
 
-通过 `--api-key <key>` 或环境变量 `NIQ_API_KEY` 开启 Bearer 认证（请求头 `Authorization: Bearer <key>`）。
+通过 `--api-key <key>` 或环境变量 `NIQ_API_KEY` 开启 Bearer 认证（请求头 `Authorization: Bearer <key>`，覆盖 `/v1/models`、`/v1/chat/completions`、`/v1/completions`；`/health` 与 `/metrics` 不鉴权供健康检查与监控）。
 
 ## 多模态消息格式
 
