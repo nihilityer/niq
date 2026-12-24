@@ -8,8 +8,10 @@ use std::sync::Arc;
 
 use nihility_iq_ze::read_at_exact;
 
+use super::kv_pool::PagedKvPool;
 use super::kv_snap_fmt::*;
 use super::kv_snap_io::*;
+use super::types::KV_PAGE_TOKENS;
 use crate::error::EngineError;
 
 pub struct SnapEntry {
@@ -22,6 +24,7 @@ pub struct SnapEntry {
     pub size_bytes: u64,
     pub header_bytes: usize,
     pub rope_delta: i32,
+    pub kind: u32,
     pub last_used: u64,
     pub active_refs: usize,
 }
@@ -34,6 +37,7 @@ pub struct SnapMatch {
     pub file: Arc<File>,
     pub header_bytes: usize,
     pub rope_delta: i32,
+    pub kind: u32,
 }
 
 pub struct ReadChunk {
@@ -154,8 +158,11 @@ impl KvSnapshotStore {
         {
             return Err(EngineError::new("快照不属于当前模型或长度越界"));
         }
-        let expected_payload = u64::try_from(SnapLayout::payload_only(parsed.token_len))
-            .map_err(|_| EngineError::new("负载长度溢出"))?;
+        let expected_payload = u64::try_from(SnapLayout::payload_only_kind(
+            parsed.token_len,
+            parsed.meta.kind,
+        ))
+        .map_err(|_| EngineError::new("负载长度溢出"))?;
         if parsed.meta.payload_bytes != expected_payload {
             return Err(EngineError::new("快照数据区长度不符"));
         }
@@ -178,7 +185,7 @@ impl KvSnapshotStore {
             .map(|c| u32::from_le_bytes(*c))
             .collect();
         let chain_digests = compute_digests(&tokens);
-        let key_hex = snapshot_key(&self.model_fp, &tokens);
+        let key_hex = snapshot_key(&self.model_fp, &tokens, parsed.meta.kind);
         let id = self.next_id;
         self.next_id += 1;
         self.total_bytes += file_size;
@@ -195,6 +202,7 @@ impl KvSnapshotStore {
                 size_bytes: file_size,
                 header_bytes: parsed.header_bytes,
                 rope_delta: parsed.rope_delta,
+                kind: parsed.meta.kind,
                 last_used: self.tick,
                 active_refs: 0,
             },
@@ -216,20 +224,22 @@ impl KvSnapshotStore {
         tokens: &[u32],
         chain_digests: Vec<[u8; 32]>,
         rope_delta: i32,
+        kind: u32,
     ) -> Result<Option<String>, EngineError> {
-        let key_hex = snapshot_key(&self.model_fp, tokens);
+        let key_hex = snapshot_key(&self.model_fp, tokens, kind);
         if self.key_to_id.contains_key(&key_hex) || self.inflight_keys.contains(&key_hex) {
             return Ok(None);
         }
         let l = tokens.len();
         let meta_json = SnapHeaderMeta {
             model_fp: self.model_fp.clone(),
-            payload_bytes: u64::try_from(SnapLayout::payload_only(l))
+            payload_bytes: u64::try_from(SnapLayout::payload_only_kind(l, kind))
                 .map_err(|_| EngineError::new("负载长度溢出"))?,
+            kind,
         };
         let json_bytes = serde_json::to_vec(&meta_json)?;
         let header = encode_header_bytes(&json_bytes, l, rope_delta);
-        let layout = SnapLayout::new(l, header.len());
+        let layout = SnapLayout::with_kind(l, header.len(), kind);
         let tmp_path = self.dir.join(format!("{key_hex}.snap.tmp"));
         let final_path = self.dir.join(format!("{key_hex}.snap"));
         if tmp_path.is_file() {
@@ -253,6 +263,7 @@ impl KvSnapshotStore {
             payload_bytes: payload,
             header_bytes: layout.header_bytes,
             rope_delta,
+            kind,
         };
         self.inflight_keys.insert(key_hex.clone());
         if let Err(msg) = self.io.send_start(WriteStart {
@@ -302,6 +313,7 @@ impl KvSnapshotStore {
                             size_bytes: fsize,
                             header_bytes: ack.meta.header_bytes,
                             rope_delta: ack.meta.rope_delta,
+                            kind: ack.meta.kind,
                             last_used: self.tick,
                             active_refs: 0,
                         },
@@ -318,7 +330,7 @@ impl KvSnapshotStore {
         Ok(inserted)
     }
 
-    pub fn find_prefix(&mut self, prompt: &[u32]) -> Option<SnapMatch> {
+    pub fn find_prefix(&mut self, prompt: &[u32], pool: &PagedKvPool) -> Option<SnapMatch> {
         let mut best_id: Option<u64> = None;
         let mut best_len = 0usize;
         for e in self.entries.values() {
@@ -326,10 +338,25 @@ impl KvSnapshotStore {
             if l <= best_len || l > prompt.len() {
                 continue;
             }
-            if prompt.starts_with(&e.tokens) {
-                best_id = Some(e.id);
-                best_len = l;
+            if !prompt.starts_with(&e.tokens) {
+                continue;
             }
+            if e.kind != 0 {
+                if !l.is_multiple_of(KV_PAGE_TOKENS) {
+                    continue;
+                }
+                let full = l / KV_PAGE_TOKENS;
+                if e.chain_digests.len() < full {
+                    continue;
+                }
+                let all_in_pool =
+                    (0..full).all(|pi| pool.cached_page(&e.chain_digests[pi]).is_some());
+                if !all_in_pool {
+                    continue;
+                }
+            }
+            best_id = Some(e.id);
+            best_len = l;
         }
         let id = best_id?;
         let e = self.entries.get_mut(&id)?;
@@ -344,6 +371,7 @@ impl KvSnapshotStore {
             file: Arc::clone(&e.file),
             header_bytes: e.header_bytes,
             rope_delta: e.rope_delta,
+            kind: e.kind,
         })
     }
 

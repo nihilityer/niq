@@ -22,6 +22,9 @@ pub struct SnapHeaderMeta {
     pub model_fp: String,
     /// 数据区字节数
     pub payload_bytes: u64,
+    /// 快照类型：0 全量 KV+GDN，1 轻量 GDN 检查点
+    #[serde(default)]
+    pub kind: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -40,6 +43,10 @@ pub struct SnapLayout {
 
 impl SnapLayout {
     pub fn new(token_len: usize, header_bytes: usize) -> Self {
+        Self::with_kind(token_len, header_bytes, 0)
+    }
+
+    pub fn with_kind(token_len: usize, header_bytes: usize, kind: u32) -> Self {
         let data_start = header_bytes;
         let tokens_off = data_start;
         let gdn_s_off = tokens_off + token_len * 4;
@@ -49,10 +56,16 @@ impl SnapLayout {
         let kv_start = logits_off + VOCAB * 4;
         let layer_span = token_len * (2 * K_BPT + IK_BPT) + (token_len / 4) * CK_BPB;
         let mut kv_base = [0usize; 10];
-        for (qi, b) in kv_base.iter_mut().enumerate() {
-            *b = kv_start + qi * layer_span;
+        if kind == 0 {
+            for (qi, b) in kv_base.iter_mut().enumerate() {
+                *b = kv_start + qi * layer_span;
+            }
         }
-        let payload_bytes = (kv_start - data_start) + 10 * layer_span;
+        let payload_bytes = if kind == 0 {
+            (kv_start - data_start) + 10 * layer_span
+        } else {
+            logits_off - data_start + VOCAB * 4
+        };
         Self {
             token_len,
             header_bytes,
@@ -67,13 +80,17 @@ impl SnapLayout {
         }
     }
 
-    pub const fn payload_only(l: usize) -> usize {
+    pub const fn payload_only_kind(l: usize, kind: u32) -> usize {
         let data_len = 4 * l
             + GDN_LAYERS * GDN_S_LAYER_BYTES
             + GDN_LAYERS * GDN_CS_LAYER_BYTES
             + PLE_CONV_BYTES
             + VOCAB * 4;
-        data_len + 10 * (l * (2 * K_BPT + IK_BPT) + (l / 4) * CK_BPB)
+        if kind == 0 {
+            data_len + 10 * (l * (2 * K_BPT + IK_BPT) + (l / 4) * CK_BPB)
+        } else {
+            data_len
+        }
     }
 
     pub const fn part_off(&self, qi: usize, part: usize) -> usize {
@@ -168,9 +185,10 @@ pub fn model_fingerprint(dir: &Path) -> Result<String, EngineError> {
     Ok(to_hex(&h.finalize()))
 }
 
-pub fn snapshot_key(model_fp: &str, tokens: &[u32]) -> String {
+pub fn snapshot_key(model_fp: &str, tokens: &[u32], kind: u32) -> String {
     let mut h = Sha256::new();
     h.update(model_fp.as_bytes());
+    h.update(kind.to_le_bytes());
     h.update(bytemuck::cast_slice(tokens));
     to_hex(&h.finalize())
 }

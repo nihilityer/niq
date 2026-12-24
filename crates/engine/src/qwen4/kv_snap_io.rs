@@ -21,6 +21,7 @@ pub struct WriteMeta {
     pub payload_bytes: u64,
     pub header_bytes: usize,
     pub rope_delta: i32,
+    pub kind: u32,
 }
 
 pub struct WriteStart {

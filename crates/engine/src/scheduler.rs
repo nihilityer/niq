@@ -161,7 +161,7 @@ impl Scheduler {
             if self.slot_jobs.iter().flatten().any(|&jid| jid == id) {
                 let slot = job.slot;
                 if job.error.is_none() && !job.is_multimodal && model.slot_pos(slot) >= 16 {
-                    let _ = model.save_slot_snapshot(slot)?;
+                    let _ = model.save_full_snapshot(slot)?;
                 }
                 self.detach_slot(model, slot)?;
             }
@@ -323,6 +323,14 @@ impl Scheduler {
                     model.prefill_slot_chunk(slot, &chunk_tokens, mm_view.as_ref(), emergency)?;
                 let dt = t0.elapsed().as_secs_f64() * 1000.0;
                 self.jobs[idx].prefill_ms += dt;
+                let now_pos = model.slot_pos(slot);
+                let rem_prompt = self.jobs[idx].prompt.len();
+                if !self.jobs[idx].is_multimodal
+                    && now_pos < rem_prompt
+                    && now_pos.is_multiple_of(64)
+                {
+                    let _ = model.save_light_checkpoint(slot)?;
+                }
                 spent += count;
                 progressed = true;
                 self.prefill_cursor = self.prefill_cursor.wrapping_add(1);
@@ -330,7 +338,7 @@ impl Scheduler {
                     self.jobs[idx].phase = JobPhase::Decode;
                     let is_mm = self.jobs[idx].is_multimodal;
                     if !is_mm && model.slot_pos(slot) >= 16 {
-                        let _ = model.save_slot_snapshot(slot)?;
+                        let _ = model.save_full_snapshot(slot)?;
                     }
                     let j = &mut self.jobs[idx];
                     j.finish = j.state.consume_logits(&logits, tok, &j.out);

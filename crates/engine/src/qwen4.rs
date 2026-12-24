@@ -14,6 +14,7 @@ mod hc;
 mod hot_experts;
 mod kv_persist;
 mod kv_pool;
+mod kv_restore;
 mod kv_snap_fmt;
 mod kv_snap_io;
 mod kv_xfer;
@@ -36,7 +37,7 @@ use vision_enc::VisionEncoder;
 mod weights;
 
 pub use experts::ExpertStore;
-pub use kv_persist::RestorePlan;
+pub use kv_restore::RestorePlan;
 pub use types::KV_PAGE_TOKENS;
 
 use bscratch::BScratch;

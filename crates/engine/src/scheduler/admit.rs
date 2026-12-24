@@ -43,6 +43,13 @@ impl Scheduler {
                 }
             };
             if let Some(reused) = reused_parked {
+                tracing::info!(
+                    job_id = self.jobs[pidx].id,
+                    prompt_tokens = prompt_len,
+                    reused_tokens = reused,
+                    source = "slot",
+                    "前缀缓存命中"
+                );
                 self.jobs[pidx].cached_prefix = reused;
                 self.jobs[pidx].slot = slot;
                 self.slot_jobs[slot] = Some(self.jobs[pidx].id);
@@ -63,12 +70,50 @@ impl Scheduler {
                 };
                 let id = self.jobs[pidx].id;
                 if let Some(m) = snap_match {
+                    tracing::info!(
+                        job_id = self.jobs[pidx].id,
+                        prompt_tokens = prompt_len,
+                        reused_tokens = m.token_len,
+                        kind = m.kind,
+                        source = if m.kind == 1 { "light_gpu" } else { "full" },
+                        "前缀缓存命中"
+                    );
+                    if m.kind == 1 {
+                        let r = model.restore_light_checkpoint(slot, &m);
+                        model.release_snap_ref(m.id)?;
+                        r?;
+                        self.jobs[pidx].cached_prefix = m.token_len;
+                        self.jobs[pidx].slot = slot;
+                        self.slot_jobs[slot] = Some(id);
+                        self.b_used += 1;
+                        if m.token_len >= prompt_len {
+                            self.jobs[pidx].phase = JobPhase::Decode;
+                            let lg = model
+                                .slot_last_logits(slot)
+                                .ok_or_else(|| EngineError::new("轻量恢复缺少 logits"))?
+                                .to_vec();
+                            let j = &mut self.jobs[pidx];
+                            j.finish = j.state.consume_logits(&lg, tok, &j.out);
+                        } else {
+                            self.jobs[pidx].phase = JobPhase::Prefill;
+                        }
+                        self.compact_slots(model)?;
+                        if self.jobs.iter().any(|j| j.should_stop()) {
+                            self.reap_finished(model)?;
+                        }
+                        continue;
+                    }
                     let plan = model.start_slot_restore(slot, &m)?;
                     self.jobs[pidx].cached_prefix = plan.token_len;
                     self.jobs[pidx].phase = JobPhase::Restore;
                     self.jobs[pidx].slot = slot;
                     self.jobs[pidx].restore = Some(plan);
                 } else {
+                    tracing::info!(
+                        job_id = self.jobs[pidx].id,
+                        prompt_tokens = prompt_len,
+                        "前缀缓存未命中，走冷 prefill"
+                    );
                     model.release_and_clear_slot(slot)?;
                     self.jobs[pidx].phase = JobPhase::Prefill;
                     self.jobs[pidx].slot = slot;
