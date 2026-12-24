@@ -38,7 +38,8 @@
   1. 完整 64-token 逻辑页优先查 GPU 热页缓存，命中则引用计数 +1 **零拷贝挂接**；未命中的页由后台从 SSD 异步预读并 scatter 到私有物理页，完成后登记进 GPU 热页缓存。
   2. 部分尾页总是恢复到私有新物理页（不进内容寻址缓存，避免后续写入污染共享页）；GDN/PLE 与 `last_logits` 从 SSD 读入对应槽位。
   3. 若 `snapshot.token_len == prompt.len()`（精确 prompt 命中），直接复用快照末尾 `last_logits` 采样，**跳过全部 prefill**；若是严格前缀，则从长度 `L` 继续分块 prefill 剩余 token。
-- **保存时机与去重**：纯文本请求在 prompt prefill 完成时和生成结束释放槽位前各尝试保存一次（默认至少 16 token），按 `SHA256(model_fp + token_ids)` 键去重（索引中已存在或正在写则不重复写）。
+- **保存时机与去重**：全量快照（kind 0）在 prompt prefill 完成时和生成结束释放槽位前各尝试保存一次（默认至少 16 token）。此外纯文本在 prefill 的**每个中间块边界**（块长为 64 的倍数，默认 `prefill_chunk=4096` 时即 4096、8192、12288… 处）额外保存**轻量 GDN 检查点（kind 1）**：只含 tokens + GDN/PLE 循环状态 + 对齐 `last_logits`（约 67 MB），不重复搬运 KV。轻量检查点按内容键（含 kind 的 `SHA256`）去重。
+- **共享前缀 + 不同后缀复用**：当两次请求共享长前缀但后缀不同时，无法使用完整 prompt 末尾的全量快照（其 token 序列包含上一问后缀）。轻量检查点在请求准入时按最长精确 token 前缀匹配，并校验该检查点的所有完整 64-token KV 页仍在 GPU 热页缓存中；命中后零拷贝挂接物理 KV 页、仅从 SSD 读入约 66 MB 循环状态并恢复 `last_logits`，随后只 prefill 剩余未复用后缀。因此可复用长度受 `prefill_chunk` 粒度约束（例如默认块长 4096 时，36k 共享前缀可命中 32,768 token）；若页已被池压力逐出或检查点被磁盘 LRU 清理，则自动回退到其它更长有效快照或冷 prefill。全量快照仍在 SSD 保留，服务重启或页被逐出后仍可从 SSD 恢复完整 KV。
 - **磁盘 LRU 与失败语义**：默认目录 `~/.cache/nihility-iq/kv`（遵循 `XDG_CACHE_HOME`，放 SSD 而非 `/tmp` 内存盘），默认预算 `--kv-cache-gb 32`（GB）。超出预算时按最近最少使用淘汰无活跃恢复引用的快照文件。缓存未命中返回正常 None；已提交快照的读写失败、校验失败或后台线程异常均作为错误向上传递（引擎 worker 记录 `worker_error` 并使 `/health` 返回 503），不静默降级。显式关闭使用 `--kv-cache-gb 0`。
 
 ## 运行时加载细节

@@ -36,7 +36,7 @@ niq serve -m models/qwen4-35b-a3b --port 8091 --model-id qwen4-35b-a3b
 | 参数 | 默认值 | 说明 |
 |---|---|---|
 | `--max-batch <N>` | `4` | 并发执行槽位数（1..=4），同时限制最大 decode batch 行数 |
-| `--prefill-chunk <N>` | `4096` | 有 decode 负载时单个 prefill 块的 token 数（128 的倍数且不超过 8192）。块越小 decode 间隔（ITL）越低，但分块 prefill 吞吐越低；无其它 decode 负载时也按此块预算公平轮询 |
+| `--prefill-chunk <N>` | `4096` | prefill 块 token 数（128 的倍数且不超过 8192），同时也是轻量前缀检查点的粒度。块越小交错 ITL 越低、前缀命中粒度越细，但 prefill 吞吐越低 |
 | `--kv-pool-gb <GB>` | `0`（自动） | 共享分页 KV 池显存预算（GB）。自动模式下 `max_batch=1` 约分配 1 个 `max_ctx` 容量，`max_batch>1` 约分配 2.5 GB。过小无法满足单 `max_ctx` 序列页数或使专家缓存槽低于 `max_batch*8` 时启动报错 |
 | `--kv-cache-dir <PATH>` | `~/.cache/nihility-iq/kv`（遵循 `XDG_CACHE_HOME`） | SSD KV+GDN 快照目录。请勿放在内存盘 `/tmp` 或模型权重目录中 |
 | `--kv-cache-gb <GB>` | `32.0` | SSD 快照磁盘预算（GB，LRU 淘汰未引用快照）。设为 `0` **显式关闭** SSD 快照读写与跨请求快照前缀复用（仍保留同槽位驻留前缀复用与分页池） |
@@ -44,7 +44,7 @@ niq serve -m models/qwen4-35b-a3b --port 8091 --model-id qwen4-35b-a3b
 ### 前缀复用范围与指标
 
 - **同槽位驻留延续**：请求完成后循环状态与 KV 页暂留槽位；后续纯文本请求若 `prompt` 严格延续该槽位已有 `history` 则直接零拷贝续写（同 prompt 精确延续直接复用槽位末尾 logits）。
-- **跨请求 SSD 快照复用**：纯文本请求在 prompt 结束和生成结束时去重保存快照，支持多轮对话/共享前缀/精确 prompt 命中（精确命中时跳过 prefill）。多模态（含 `image_url`）请求参与并发分页调度与 batch decode，但不参与跨请求文本快照复用。
+- **跨请求前缀与 SSD 快照复用**：纯文本请求除在 prompt 结束和生成结束保存全量 KV+GDN 快照外，还在每个 prefill 块边界保存轻量 GDN 循环状态检查点（复用仍在 GPU 热页缓存中的 KV 页）。因此**共享长前缀但后缀不同**、多轮对话追加、精确 prompt 重发都能命中前缀（精确命中时跳过 prefill；共享前缀命中到 ≤ 公共前缀的最长块边界，粒度受 `--prefill-chunk` 影响）。多模态（含 `image_url`）请求参与并发分页调度与 batch decode，但不参与跨请求文本快照复用。
 - `/metrics` 中新增字段：
   - `active_requests`：当前引擎内活跃调度请求数；`decode_batch`：当前解码批大小。
   - `gpu_hit_tokens` / `ssd_hit_tokens`：由 GPU 分页池热页缓存命中 / SSD 快照恢复提供的累计前缀 token 数。

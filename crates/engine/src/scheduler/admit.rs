@@ -82,6 +82,7 @@ impl Scheduler {
                         let r = model.restore_light_checkpoint(slot, &m);
                         model.release_snap_ref(m.id)?;
                         r?;
+                        self.gpu_hit_tokens += u64::try_from(m.token_len).unwrap_or(0);
                         self.jobs[pidx].cached_prefix = m.token_len;
                         self.jobs[pidx].slot = slot;
                         self.slot_jobs[slot] = Some(id);
