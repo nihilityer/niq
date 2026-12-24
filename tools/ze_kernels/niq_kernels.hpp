@@ -35,16 +35,13 @@ struct NiqEmbedLookup {
     }
 };
 
-struct NiqIncMod {
-    int* vals;
-    int n;
-    int mod;
+inline int niq_phys_t(const int32_t* ptable, int pos) {
+    return ptable[pos >> 6] * 64 + (pos & 63);
+}
 
-    void operator()(sycl::nd_item<1> it) const {
-        const int i = static_cast<int>(it.get_global_linear_id());
-        if (i < n) vals[i] = (vals[i] + 1) % mod;
-    }
-};
+inline int niq_phys_b4(const int32_t* ptable, int b) {
+    return ptable[b >> 4] * 16 + (b & 15);
+}
 
 // linear_all row: [q(q_dim), k(q_dim), v(v_dim), z(v_dim), a_raw(v_heads), b_raw(v_heads)].
 struct NiqGdnPrepare {
@@ -288,22 +285,25 @@ struct NiqQsaIndexerPrefill {
     bf16* indexer_k;
     bf16* compressed_k;
     bf16* q_out;
-    int start_pos;
+    const int32_t* ctrl;
+    const int32_t* ptable;
+    const int* pos3;
     int count;
     int in_stride;
     float theta;
-    int rope_delta;
-    const int* pos3;
 
     [[sycl::reqd_sub_group_size(32)]] void operator()(sycl::nd_item<1> it) const {
         const int tid = static_cast<int>(it.get_local_id(0));
         const int r = static_cast<int>(it.get_group(0));
         if (r >= count) return;
+        const int chunk_start = ctrl[0];
+        const int rope_delta = ctrl[3];
         const int d0 = tid, d1 = tid + 32, d2 = tid + 64, d3 = tid + 96;
         const float freq = sycl::exp2(-sycl::native::log2(theta) * (static_cast<float>(2 * tid) / 64.0f));
-        float angle = static_cast<float>(start_pos + r + rope_delta) * freq;
+        const int pos = chunk_start + r;
+        float angle = static_cast<float>(pos + rope_delta) * freq;
         if (pos3 != nullptr) {
-            const int* p3 = pos3 + static_cast<size_t>(start_pos + r) * 3u;
+            const int* p3 = pos3 + static_cast<size_t>(pos) * 3u;
             float p = static_cast<float>(p3[0]);
             if (tid % 3 == 1) p = static_cast<float>(p3[1]);
             else if (tid % 3 == 2) p = static_cast<float>(p3[2]);
@@ -339,8 +339,7 @@ struct NiqQsaIndexerPrefill {
         }
 
         const bf16* k_in = row_in + 512;
-        const int pos = start_pos + r;
-        bf16* k_dst = indexer_k + static_cast<size_t>(pos) * 128u;
+        bf16* k_dst = indexer_k + static_cast<size_t>(niq_phys_t(ptable, pos)) * 128u;
         k_dst[d0] = k_in[d0];
         k_dst[d1] = k_in[d1];
         k_dst[d2] = k_in[d2];
@@ -349,10 +348,10 @@ struct NiqQsaIndexerPrefill {
         if ((pos & 3) == 3) {
             const int b = pos >> 2;
             auto get_k = [&](int t_g, int d) -> float {
-                if (t_g < start_pos) {
-                    return static_cast<float>(indexer_k[static_cast<size_t>(t_g) * 128u + d]);
+                if (t_g < chunk_start) {
+                    return static_cast<float>(indexer_k[static_cast<size_t>(niq_phys_t(ptable, t_g)) * 128u + d]);
                 }
-                return static_cast<float>(indexer_qk[static_cast<size_t>(t_g - start_pos) * in_stride + 512 + d]);
+                return static_cast<float>(indexer_qk[static_cast<size_t>(t_g - chunk_start) * in_stride + 512 + d]);
             };
             const float p0 = static_cast<float>(bf16((get_k(4*b, d0) + get_k(4*b+1, d0) + get_k(4*b+2, d0) + get_k(4*b+3, d0)) * 0.25f));
             const float p1 = static_cast<float>(bf16((get_k(4*b, d1) + get_k(4*b+1, d1) + get_k(4*b+2, d1) + get_k(4*b+3, d1)) * 0.25f));
@@ -374,7 +373,7 @@ struct NiqQsaIndexerPrefill {
             }
             const float bc = sycl::native::cos(b_angle);
             const float bs = sycl::native::sin(b_angle);
-            bf16* c_dst = compressed_k + static_cast<size_t>(b) * 128u;
+            bf16* c_dst = compressed_k + static_cast<size_t>(niq_phys_b4(ptable, b)) * 128u;
             c_dst[d0] = bf16(n0 * bc - n1 * bs);
             c_dst[d1] = bf16(n1 * bc + n0 * bs);
             c_dst[d2] = bf16(n2);
@@ -388,6 +387,7 @@ struct NiqQsaBlockScoresPrefill {
     const bf16* q;
     const bf16* compressed_k;
     float* scores;
+    const int32_t* ptable;
     int start_pos;
     int score_stride;
     int groups_per_row;
@@ -410,7 +410,7 @@ struct NiqQsaBlockScoresPrefill {
                 const int lane = lid % 16;
                 const int d0 = lane * 8;
                 float p0 = 0.0f, p1 = 0.0f, p2 = 0.0f, p3 = 0.0f;
-                const bf16* kp = compressed_k + static_cast<size_t>(b) * 128 + d0;
+                const bf16* kp = compressed_k + static_cast<size_t>(niq_phys_b4(ptable, b)) * 128 + d0;
 #pragma unroll
                 for (int j = 0; j < 8; ++j) {
                     const float kl = static_cast<float>(kp[j]);
@@ -727,17 +727,18 @@ struct NiqQsaPrefillPrepare {
     bf16* gate_out;
     bf16* k_cache;
     bf16* v_cache;
-    int start_pos;
+    const int32_t* ctrl;
+    const int* pos3;
+    const int32_t* ptable;
     int count;
     int num_heads_q;
     int num_heads_kv;
     int head_dim;
     int rotary_dim;
     int max_seq_len;
+    int in_stride;
     float theta;
     float eps;
-    int in_stride;
-    const int* pos3;
 
     [[sycl::reqd_sub_group_size(16)]] void operator()(sycl::nd_item<1> it) const {
         const int total_heads = num_heads_q + num_heads_kv;
@@ -745,9 +746,11 @@ struct NiqQsaPrefillPrepare {
         const int r = gid / total_heads;
         const int head = gid - r * total_heads;
         if (r >= count) return;
+        const int start_pos = ctrl[0];
+        const int rope_delta = ctrl[3];
         const int lid = static_cast<int>(it.get_local_id(0));
         const int half_rot = rotary_dim >> 1;
-        const float pos_f = static_cast<float>(start_pos + r);
+        const float pos_f = static_cast<float>(start_pos + r + rope_delta);
         const float neg_log2 = -sycl::native::log2(theta) / static_cast<float>(rotary_dim);
         float pos_t = pos_f, pos_h = pos_f, pos_w = pos_f;
         if (pos3 != nullptr) {
@@ -795,7 +798,8 @@ struct NiqQsaPrefillPrepare {
         const size_t kv_dim = static_cast<size_t>(num_heads_kv) * head_dim;
         const bf16* k_in = row_qkv + q_packed_dim + static_cast<size_t>(kv_h) * head_dim;
         const bf16* v_in = row_qkv + q_packed_dim + kv_dim + static_cast<size_t>(kv_h) * head_dim;
-        const size_t base = (static_cast<size_t>(kv_h) * max_seq_len + static_cast<size_t>(start_pos + r)) * head_dim;
+        const size_t phys_t = static_cast<size_t>(niq_phys_t(ptable, start_pos + r));
+        const size_t base = (static_cast<size_t>(kv_h) * static_cast<size_t>(max_seq_len) + phys_t) * head_dim;
         float ss = 0.0f;
         for (int d = lid; d < head_dim; d += 16) {
             const float kv = static_cast<float>(k_in[d]);

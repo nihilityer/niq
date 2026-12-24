@@ -78,7 +78,7 @@ def main():
     add_obs("gemv_bf16_r4", "GemvBf16KernelILi4EEE")
     add_obs("gemm_nt_cab4", "GemmExt128x256PureNoneILb1ELb0ELb0EEE")
     add_obs("hc_norm", "EsimdHcInjectGroupedRmsNormKernelE")
-    for r in (1,):
+    for r in (1, 2, 3, 4):
         add_obs(f"hc_down_r{r}", f"EsimdHcDecodeDownInjectKernelILi{r}EEE")
         add_obs(f"hc_up_r{r}", f"EsimdHcDecodeUpMixKernelILi{r}ELi256EEE")
         add_obs(f"moe_front_r{r}", f"EsimdMoeFrontFusedKernelILi{r}ELi2ELi8EEE")
@@ -87,14 +87,9 @@ def main():
     add_obs("moe_accum", "EsimdMoeOrderedAccumulateKernelE")
     add_obs("gdn_dec", "EsimdGdnDecodeBf16KernelILb1EEE")
     add_obs("gdn_commit", "EsimdGdnCommitConvHistoryKernelE")
-    add_obs("qgkv_ext_bf16", "DecodePrepareQgkvExtBf16DirectKernelE")
-    add_obs("qsa_prep_ck", "EsimdQsaPrepareQCompressKKernelE")
-    add_obs("qsa_score_hist", "EsimdQsaScoreHistCompressedKKernelE")
     add_obs("qsa_sel_topk", "EsimdQsaSelectTopKBlocksFastKernelE")
     add_obs("qsa_sdpa_p1", "EsimdSdpaQsa256Phase1Bf16KernelILi8EEE")
     add_obs("qsa_sdpa_merge", "EsimdSdpaQsa256MergeGateKernelE")
-    add_obs("argmax_p1", "EsimdArgmaxPass1KernelE")
-    add_obs("argmax_p2", "EsimdArgmaxPass2KernelE")
     add_obs("grouped_gemm_l_nt_bf16", "GroupedGemmBf16NoBiasKernelILb1ELb1ELb0EEE")
     add_obs("grouped_gemm_s_nt_bf16", "GroupedGemmBf16NoBiasKernelILb0ELb1ELb0EEE")
 
@@ -106,18 +101,18 @@ def main():
     add_static("grouped_swiglu_l_nt", "GroupedSwigluGemmLargeBf16KernelE", [8, 8, 8, 8, 4, 4, 4, 4], 32)
     add_static("grouped_swiglu_s_nt", "GroupedSwigluGemmBf16KernelILb1EEE", [8, 8, 8, 8, 4, 4, 4, 4], 32)
     add_static("gdn_scan_xmx", "EsimdGdnChunkScanXmxKernelE", [8, 8, 8, 4, 4], 16)
-    add_static("sdpa_pre_qsa_g8", "EsimdSdpaPrefillQsaD256KernelILb0ELb1ELi8EEE",
-               [8] * 9 + [4] * 8, 4)
 
     niq_defs = [
-        ("niq_inc_mod", "NiqIncMod", [8, 4, 4], 32),
         ("niq_gdn_prep", "NiqGdnPrepare", [8] * 6 + [4] * 6 + [8], 16),
         ("niq_gdn_finish", "NiqGdnFinish", [8, 8, 8, 4, 4, 4, 4, 4, 8], 16),
         ("niq_ring_write", "NiqBf16RowsToF32Ring", [8, 8, 4, 4, 4, 4, 4], 64),
         ("niq_hc_mix_red", "NiqHcMixReduceSigmoid", [8, 8, 8, 4, 4, 4], 64),
         ("niq_ple_conv_pre", "NiqPleConvPrefill", [8, 8, 8, 4, 4, 4, 8, 8, 8], 64),
-        ("niq_qsa_idx_pre", "NiqQsaIndexerPrefill", [8] * 6 + [4] * 5 + [8], 32),
-        ("niq_qsa_bscore", "NiqQsaBlockScoresPrefill", [8] * 3 + [4] * 3, 128),
+        ("niq_qsa_idx_pre", "NiqQsaIndexerPrefill", [8] * 9 + [4] * 3, 32),
+        ("niq_qsa_bscore", "NiqQsaBlockScoresPrefill", [8] * 4 + [4] * 3, 128),
+        ("niq_qsa_decode_map", "NiqQsaDecodeMapBlocks", [8] * 4 + [4], 64),
+        ("niq_qsa_pre_map", "NiqQsaPrefillMapBuild", [8] * 5 + [4] * 4, 64),
+        ("niq_kv_page_xfer", "NiqKvPageXfer", [8] * 3 + [4] * 8, 64),
         ("niq_qsa_topk", "NiqQsaSelectTopKPrefill", [8] * 2 + [4] * 5, 256),
         ("niq_dequant_int6", "NiqDequantInt6", [8, 4, 4, 4, 8], 64),
         ("niq_vis_gemm", "NiqVisGemmBiasAct", [8] * 5 + [4] * 4, 256),
@@ -132,7 +127,9 @@ def main():
         ("niq_hc_down_epi", "NiqHcDownEpilogue", [8, 8, 8, 4, 4], 64),
         ("niq_gather_bf16", "NiqGatherRowsBf16", [8, 8, 8, 4, 4], 64),
         ("niq_ple_gv", "NiqPleGateValue", [8, 8, 8, 8, 4, 4, 4, 4], 16),
-        ("niq_qsa_pre_prep", "NiqQsaPrefillPrepare", [8] * 7 + [4] * 10 + [8], 16),
+        ("niq_qsa_pre_prep", "NiqQsaPrefillPrepare", [8] * 10 + [4] * 9, 16),
+        ("niq_qsa_score_paged", "NiqQsaScoreHistPaged", [8] * 6 + [4] * 2, 32),
+        ("niq_sdpa_pre_paged", "NiqSdpaPreQsaPaged", [8] * 8 + [4] * 8, 4),
     ]
     for key, cname, args, wg in niq_defs:
         add_static(key, f"N3niq{len(cname)}{cname}E", args, wg)

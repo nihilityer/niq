@@ -2,6 +2,8 @@
 #include <aurex/aurex.hpp>
 #include "internal/kernel_registry.hpp"
 #include "niq_kernels.hpp"
+#include "niq_paged_kernels.hpp"
+#include "niq_paged_esimd.hpp"
 
 #include <level_zero/ze_api.h>
 #include <dlfcn.h>
@@ -266,8 +268,10 @@ int main(int argc, char** argv) {
 
     // Custom niq kernels via SYCL so they are compiled into capture_driver binary.
     auto q = &ctx.sycl_queue();
+    const int32_t* ctrl_i32 = reinterpret_cast<const int32_t*>(ctrl);
+    int32_t* pt = i32(1024);
+    q->memset(pt, 0, 4096).wait();
     q->parallel_for(sycl::nd_range<1>(sycl::range<1>(64), sycl::range<1>(64)), NiqEmbedLookup{bf(2048), i32(4), bf(2048), 2048});
-    q->parallel_for(sycl::nd_range<1>(sycl::range<1>(32), sycl::range<1>(32)), NiqIncMod{i32(32), 32, 3});
     for (int count : {64, 8192}) {
         const int start_pos = 4096;
         bf16_t* qkvz = bf(size_t(count) * 12288);
@@ -306,12 +310,12 @@ int main(int argc, char** argv) {
         bf16_t* ck = bf(16384 * 128);
         bf16_t* iq = bf(size_t(count) * 512);
         q->parallel_for(sycl::nd_range<1>(sycl::range<1>(count * 32), sycl::range<1>(32)),
-                        NiqQsaIndexerPrefill{iqk, qn, ikn, ik, ck, iq, start_pos, count, 640, 10000000.0f, 0, nullptr});
+                        NiqQsaIndexerPrefill{iqk, qn, ikn, ik, ck, iq, ctrl_i32, pt, nullptr, count, 640, 10000000.0f});
         const int mb = (start_pos + count) >> 2;
         const int gpr = (mb + 7) / 8;
         float* sc = f32(size_t(count) * 16384);
         q->parallel_for(sycl::nd_range<1>(sycl::range<1>(size_t(count) * gpr * 128), sycl::range<1>(128)),
-                        NiqQsaBlockScoresPrefill{iq, ck, sc, start_pos, 16384, gpr});
+                        NiqQsaBlockScoresPrefill{iq, ck, sc, pt, start_pos, 16384, gpr});
         q->parallel_for(sycl::nd_range<1>(sycl::range<1>(count * 256), sycl::range<1>(256)),
                         NiqQsaSelectTopKPrefill{sc, i32(size_t(count) * 516), start_pos, count, 16384, 516, 512});
     }
@@ -345,7 +349,7 @@ int main(int argc, char** argv) {
     }
     q->parallel_for(sycl::nd_range<1>(sycl::range<1>(16 * 16), sycl::range<1>(16)), NiqPleGateValue{bf(16*2048), bf(16*2048), bf(4*2048), bf(16*2048), 16, 4, 2048, 0.022097087f});
     q->parallel_for(sycl::nd_range<1>(sycl::range<1>(64 * 18 * 16), sycl::range<1>(16)),
-                    NiqQsaPrefillPrepare{bf(64*9216), bf(256), bf(256), bf(64*4096), bf(64*4096), bf(2*8192*256), bf(2*8192*256), 0, 64, 16, 2, 256, 64, 8192, 10000000.0f, 1e-6f, 9216, nullptr});
+                    NiqQsaPrefillPrepare{bf(64*9216), bf(256), bf(256), bf(64*4096), bf(64*4096), bf(2*8192*256), bf(2*8192*256), ctrl_i32, nullptr, pt, 64, 16, 2, 256, 64, 8192, 9216, 10000000.0f, 1e-6f});
     q->wait();
     ctx.sync_all();
 
@@ -390,10 +394,26 @@ int main(int argc, char** argv) {
         q->parallel_for(sycl::nd_range<1>(sycl::range<1>(4 * 16 * 64), sycl::range<1>(64)),
                         NiqVisSdpa{bp, outb, 4, 1152, 16, 0.11785f, 72});
         q->parallel_for(sycl::nd_range<1>(sycl::range<1>(4 * 18 * 16), sycl::range<1>(16)),
-                        NiqQsaPrefillPrepare{bp, bp, bp, outb, outb, outb, outb, 0, 4, 16, 2, 256, 64, 4096, 10000000.0f, 1e-6f, 9216, nullptr});
+                        NiqQsaPrefillPrepare{bp, bp, bp, outb, outb, outb, outb, ctrl_i32, nullptr, pt, 4, 16, 2, 256, 64, 4096, 9216, 10000000.0f, 1e-6f});
         q->parallel_for(sycl::nd_range<1>(sycl::range<1>(4 * 32), sycl::range<1>(32)),
-                        NiqQsaIndexerPrefill{bp, bp, bp, outb, outb, outb, 0, 4, 768, 10000000.0f, 0, nullptr});
+                        NiqQsaIndexerPrefill{bp, bp, bp, outb, outb, outb, ctrl_i32, pt, nullptr, 4, 640, 10000000.0f});
+        q->parallel_for(sycl::nd_range<1>(sycl::range<1>(64), sycl::range<1>(64)),
+                        NiqQsaDecodeMapBlocks{nullptr, pt, ctrl_i32, i32(516), 512});
+        q->parallel_for(sycl::nd_range<1>(sycl::range<1>(4 * 64), sycl::range<1>(64)),
+                        NiqQsaPrefillMapBuild{nullptr, pt, i32(4 * 516), i32(16), i32(4), 64, 4, 512, 516});
+        uint8_t* xp1 = u8(8 * 1024 * 1024);
+        uint8_t* xp2 = u8(8 * 1024 * 1024);
+        q->parallel_for(sycl::nd_range<1>(sycl::range<1>(64 * 64), sycl::range<1>(64)),
+                        NiqKvPageXfer{xp1, xp2, pt, 0, 64, 6, 64, 256, 2, 4096, 0});
         q->wait();
+    }
+
+    // ESIMD paged kernels: instantiate symbols only (launched via Level Zero at runtime).
+    if (false) {
+        q->parallel_for(sycl::nd_range<1>(sycl::range<1>(32), sycl::range<1>(32)),
+                        NiqQsaScoreHistPaged{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 512, 64});
+        q->parallel_for(sycl::nd_range<1>(sycl::range<1>(4), sycl::range<1>(4)),
+                        NiqSdpaPreQsaPaged{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 516, 8, 16, 2, 4096, 0, 512, 0.0625f});
     }
 
 return 0;

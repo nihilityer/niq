@@ -2,227 +2,231 @@
  "modules": [
   {
    "offset": 0,
-   "size": 19888
-  },
-  {
-   "offset": 19968,
-   "size": 10624
-  },
-  {
-   "offset": 30720,
    "size": 8672
   },
   {
-   "offset": 39424,
+   "offset": 8704,
    "size": 48736
   },
   {
-   "offset": 88320,
+   "offset": 57600,
    "size": 104464
   },
   {
-   "offset": 193024,
+   "offset": 162304,
    "size": 352344
   },
   {
-   "offset": 545536,
+   "offset": 514816,
    "size": 12976
   },
   {
-   "offset": 558592,
+   "offset": 527872,
    "size": 15240
   },
   {
-   "offset": 573952,
+   "offset": 543232,
    "size": 16152
   },
   {
-   "offset": 590336,
+   "offset": 559616,
    "size": 17048
   },
   {
-   "offset": 607488,
+   "offset": 576768,
    "size": 115808
   },
   {
-   "offset": 723456,
+   "offset": 692736,
    "size": 163984
   },
   {
-   "offset": 887552,
+   "offset": 856832,
    "size": 73576
   },
   {
-   "offset": 961280,
+   "offset": 930560,
    "size": 145312
   },
   {
-   "offset": 1106688,
+   "offset": 1075968,
    "size": 19456
   },
   {
-   "offset": 1126144,
+   "offset": 1095424,
    "size": 24088
   },
   {
-   "offset": 1150464,
+   "offset": 1119744,
    "size": 25904
   },
   {
-   "offset": 1176576,
+   "offset": 1145856,
    "size": 28008
   },
   {
-   "offset": 1204736,
+   "offset": 1174016,
    "size": 52248
   },
   {
-   "offset": 1257216,
+   "offset": 1226496,
    "size": 19256
   },
   {
-   "offset": 1276672,
+   "offset": 1245952,
    "size": 25232
   },
   {
-   "offset": 1302016,
+   "offset": 1271296,
    "size": 28360
   },
   {
-   "offset": 1330432,
+   "offset": 1299712,
    "size": 31152
   },
   {
-   "offset": 1361664,
+   "offset": 1330944,
    "size": 16888
   },
   {
-   "offset": 1378560,
+   "offset": 1347840,
    "size": 17880
   },
   {
-   "offset": 1396480,
+   "offset": 1365760,
+   "size": 21232
+  },
+  {
+   "offset": 1387008,
+   "size": 22848
+  },
+  {
+   "offset": 1410048,
+   "size": 23960
+  },
+  {
+   "offset": 1434112,
    "size": 17512
   },
   {
-   "offset": 1414144,
+   "offset": 1451776,
    "size": 9168
   },
   {
-   "offset": 1423360,
+   "offset": 1460992,
    "size": 16032
   },
   {
-   "offset": 1439488,
+   "offset": 1477120,
    "size": 83552
   },
   {
-   "offset": 1523200,
+   "offset": 1560832,
    "size": 10984
   },
   {
-   "offset": 1534208,
+   "offset": 1571840,
    "size": 12160
   },
   {
-   "offset": 1546496,
-   "size": 6240
+   "offset": 1584128,
+   "size": 15944
   },
   {
-   "offset": 1552896,
+   "offset": 1600256,
    "size": 14512
   },
   {
-   "offset": 1567488,
+   "offset": 1614848,
    "size": 18880
   },
   {
-   "offset": 1586432,
+   "offset": 1633792,
    "size": 15104
   },
   {
-   "offset": 1601536,
+   "offset": 1648896,
    "size": 19784
   },
   {
-   "offset": 1621504,
+   "offset": 1668864,
    "size": 11696
   },
   {
-   "offset": 1633280,
-   "size": 13504
+   "offset": 1680640,
+   "size": 14576
   },
   {
-   "offset": 1646848,
-   "size": 53120
+   "offset": 1695232,
+   "size": 9032
   },
   {
-   "offset": 1700096,
-   "size": 32344
+   "offset": 1704448,
+   "size": 56744
   },
   {
-   "offset": 1732608,
+   "offset": 1761280,
+   "size": 11336
+  },
+  {
+   "offset": 1772800,
+   "size": 33704
+  },
+  {
+   "offset": 1806592,
+   "size": 22456
+  },
+  {
+   "offset": 1829120,
    "size": 16944
   },
   {
-   "offset": 1749760,
+   "offset": 1846272,
    "size": 10816
   },
   {
-   "offset": 1760768,
+   "offset": 1857280,
+   "size": 79768
+  },
+  {
+   "offset": 1937152,
    "size": 9632
   },
   {
-   "offset": 1770496,
+   "offset": 1946880,
    "size": 46160
   },
   {
-   "offset": 1816832,
+   "offset": 1993216,
    "size": 16448
   },
   {
-   "offset": 1833472,
+   "offset": 2009856,
    "size": 10992
   },
   {
-   "offset": 1844480,
+   "offset": 2020864,
    "size": 18832
   },
   {
-   "offset": 1863424,
+   "offset": 2039808,
    "size": 23128
   },
   {
-   "offset": 1886720,
-   "size": 27080
-  },
-  {
-   "offset": 1913856,
-   "size": 27376
-  },
-  {
-   "offset": 1941248,
-   "size": 35664
-  },
-  {
-   "offset": 1977088,
+   "offset": 2063104,
    "size": 19960
   },
   {
-   "offset": 1997056,
+   "offset": 2083072,
    "size": 36792
   },
   {
-   "offset": 2033920,
+   "offset": 2119936,
    "size": 63072
   },
   {
-   "offset": 2097152,
+   "offset": 2183168,
    "size": 30992
-  },
-  {
-   "offset": 2128384,
-   "size": 87896
   }
  ],
  "kernels": {
@@ -237,7 +241,7 @@
     4
    ],
    "wg": 256,
-   "module": 6,
+   "module": 4,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -258,7 +262,7 @@
     4
    ],
    "wg": 256,
-   "module": 7,
+   "module": 5,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -279,7 +283,7 @@
     4
    ],
    "wg": 256,
-   "module": 8,
+   "module": 6,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -300,7 +304,7 @@
     4
    ],
    "wg": 256,
-   "module": 9,
+   "module": 7,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -323,7 +327,7 @@
     4
    ],
    "wg": 32,
-   "module": 5,
+   "module": 3,
    "slm": 49152,
    "priv": 0,
    "spill": 0,
@@ -347,7 +351,7 @@
     4
    ],
    "wg": 16,
-   "module": 18,
+   "module": 16,
    "slm": 1024,
    "priv": 0,
    "spill": 0,
@@ -370,7 +374,7 @@
     4
    ],
    "wg": 16,
-   "module": 14,
+   "module": 12,
    "slm": 1024,
    "priv": 0,
    "spill": 0,
@@ -390,7 +394,7 @@
     4
    ],
    "wg": 32,
-   "module": 19,
+   "module": 17,
    "slm": 1024,
    "priv": 0,
    "spill": 0,
@@ -413,7 +417,205 @@
     4
    ],
    "wg": 16,
+   "module": 22,
+   "slm": 1024,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "hc_down_r2": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_129EsimdHcDecodeDownInjectKernelILi2EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4
+   ],
+   "wg": 16,
+   "module": 13,
+   "slm": 1024,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "hc_up_r2": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_124EsimdHcDecodeUpMixKernelILi2ELi256EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    4
+   ],
+   "wg": 32,
+   "module": 18,
+   "slm": 1024,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "moe_front_r2": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_124EsimdMoeFrontFusedKernelILi2ELi2ELi8EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4
+   ],
+   "wg": 16,
+   "module": 23,
+   "slm": 1024,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "hc_down_r3": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_129EsimdHcDecodeDownInjectKernelILi3EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4
+   ],
+   "wg": 16,
+   "module": 14,
+   "slm": 1024,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "hc_up_r3": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_124EsimdHcDecodeUpMixKernelILi3ELi256EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    4
+   ],
+   "wg": 32,
+   "module": 19,
+   "slm": 1024,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "moe_front_r3": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_124EsimdMoeFrontFusedKernelILi3ELi2ELi8EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4
+   ],
+   "wg": 16,
    "module": 24,
+   "slm": 1024,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "hc_down_r4": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_129EsimdHcDecodeDownInjectKernelILi4EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4
+   ],
+   "wg": 16,
+   "module": 15,
+   "slm": 1024,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "hc_up_r4": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_124EsimdHcDecodeUpMixKernelILi4ELi256EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    4
+   ],
+   "wg": 32,
+   "module": 20,
+   "slm": 1024,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "moe_front_r4": {
+   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_124EsimdMoeFrontFusedKernelILi4ELi2ELi8EEE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4
+   ],
+   "wg": 16,
+   "module": 25,
    "slm": 1024,
    "priv": 0,
    "spill": 0,
@@ -434,7 +636,7 @@
     8
    ],
    "wg": 1,
-   "module": 54,
+   "module": 56,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -458,7 +660,7 @@
     4
    ],
    "wg": 16,
-   "module": 23,
+   "module": 21,
    "slm": 1024,
    "priv": 0,
    "spill": 0,
@@ -488,7 +690,7 @@
     8
    ],
    "wg": 64,
-   "module": 3,
+   "module": 1,
    "slm": 21504,
    "priv": 0,
    "spill": 0,
@@ -508,87 +710,8 @@
     4
    ],
    "wg": 16,
-   "module": 2,
+   "module": 0,
    "slm": 0,
-   "priv": 0,
-   "spill": 0,
-   "req_wg": [
-    0,
-    0,
-    0
-   ]
-  },
-  "qgkv_ext_bf16": {
-   "symbol": "_ZTSU21cuid_d27d3a98a739c9eaN5aurex6detail12_GLOBAL__N_136DecodePrepareQgkvExtBf16DirectKernelE",
-   "args": [
-    8,
-    8,
-    8,
-    8,
-    8,
-    8,
-    8,
-    8,
-    4,
-    4,
-    4,
-    4,
-    4,
-    4,
-    4
-   ],
-   "wg": 16,
-   "module": 48,
-   "slm": 0,
-   "priv": 0,
-   "spill": 0,
-   "req_wg": [
-    0,
-    0,
-    0
-   ]
-  },
-  "qsa_prep_ck": {
-   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex6detail12_GLOBAL__N_131EsimdQsaPrepareQCompressKKernelE",
-   "args": [
-    8,
-    8,
-    8,
-    8,
-    8,
-    8,
-    8,
-    4,
-    4,
-    4
-   ],
-   "wg": 32,
-   "module": 49,
-   "slm": 1024,
-   "priv": 0,
-   "spill": 0,
-   "req_wg": [
-    0,
-    0,
-    0
-   ]
-  },
-  "qsa_score_hist": {
-   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex6detail12_GLOBAL__N_134EsimdQsaScoreHistCompressedKKernelE",
-   "args": [
-    8,
-    8,
-    8,
-    8,
-    8,
-    4,
-    4,
-    4,
-    4
-   ],
-   "wg": 32,
-   "module": 50,
-   "slm": 24576,
    "priv": 0,
    "spill": 0,
    "req_wg": [
@@ -609,7 +732,7 @@
     4
    ],
    "wg": 64,
-   "module": 53,
+   "module": 55,
    "slm": 38912,
    "priv": 0,
    "spill": 0,
@@ -641,7 +764,7 @@
     4
    ],
    "wg": 16,
-   "module": 52,
+   "module": 54,
    "slm": 5120,
    "priv": 0,
    "spill": 0,
@@ -662,45 +785,8 @@
     4
    ],
    "wg": 16,
-   "module": 51,
+   "module": 53,
    "slm": 1024,
-   "priv": 0,
-   "spill": 0,
-   "req_wg": [
-    0,
-    0,
-    0
-   ]
-  },
-  "argmax_p1": {
-   "symbol": "_ZTSU21cuid_d27d3a98a739c9eaN5aurex12_GLOBAL__N_122EsimdArgmaxPass1KernelE",
-   "args": [
-    8,
-    8,
-    8,
-    4
-   ],
-   "wg": 16,
-   "module": 0,
-   "slm": 1024,
-   "priv": 0,
-   "spill": 0,
-   "req_wg": [
-    0,
-    0,
-    0
-   ]
-  },
-  "argmax_p2": {
-   "symbol": "_ZTSU21cuid_d27d3a98a739c9eaN5aurex12_GLOBAL__N_122EsimdArgmaxPass2KernelE",
-   "args": [
-    8,
-    8,
-    8
-   ],
-   "wg": 1,
-   "module": 1,
-   "slm": 0,
    "priv": 0,
    "spill": 0,
    "req_wg": [
@@ -722,7 +808,7 @@
     4
    ],
    "wg": 32,
-   "module": 10,
+   "module": 8,
    "slm": 24576,
    "priv": 0,
    "spill": 0,
@@ -745,7 +831,7 @@
     4
    ],
    "wg": 32,
-   "module": 11,
+   "module": 9,
    "slm": 24576,
    "priv": 0,
    "spill": 0,
@@ -768,7 +854,7 @@
     4
    ],
    "wg": 32,
-   "module": 12,
+   "module": 10,
    "slm": 24576,
    "priv": 0,
    "spill": 0,
@@ -791,7 +877,7 @@
     4
    ],
    "wg": 32,
-   "module": 13,
+   "module": 11,
    "slm": 24576,
    "priv": 0,
    "spill": 0,
@@ -811,58 +897,8 @@
     4
    ],
    "wg": 16,
-   "module": 4,
+   "module": 2,
    "slm": 31744,
-   "priv": 0,
-   "spill": 0,
-   "req_wg": [
-    0,
-    0,
-    0
-   ]
-  },
-  "sdpa_pre_qsa_g8": {
-   "symbol": "_ZTSU21cuid_a419b6cb00759283N5aurex12_GLOBAL__N_129EsimdSdpaPrefillQsaD256KernelILb0ELb1ELi8EEE",
-   "args": [
-    8,
-    8,
-    8,
-    8,
-    8,
-    8,
-    8,
-    8,
-    8,
-    4,
-    4,
-    4,
-    4,
-    4,
-    4,
-    4,
-    4
-   ],
-   "wg": 4,
-   "module": 55,
-   "slm": 4096,
-   "priv": 0,
-   "spill": 0,
-   "req_wg": [
-    0,
-    0,
-    0
-   ]
-  },
-  "niq_inc_mod": {
-   "symbol": "_ZTSN3niq9NiqIncModE",
-   "args": [
-    8,
-    4,
-    4
-   ],
-   "wg": 32,
-   "module": 31,
-   "slm": 0,
    "priv": 0,
    "spill": 0,
    "req_wg": [
@@ -889,7 +925,7 @@
     8
    ],
    "wg": 16,
-   "module": 28,
+   "module": 29,
    "slm": 4096,
    "priv": 0,
    "spill": 0,
@@ -913,7 +949,7 @@
     8
    ],
    "wg": 16,
-   "module": 27,
+   "module": 28,
    "slm": 4096,
    "priv": 0,
    "spill": 0,
@@ -935,7 +971,7 @@
     4
    ],
    "wg": 64,
-   "module": 41,
+   "module": 45,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -956,7 +992,7 @@
     4
    ],
    "wg": 64,
-   "module": 30,
+   "module": 31,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -980,7 +1016,7 @@
     8
    ],
    "wg": 64,
-   "module": 35,
+   "module": 36,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -999,15 +1035,15 @@
     8,
     8,
     8,
+    8,
+    8,
+    8,
     4,
     4,
-    4,
-    4,
-    4,
-    8
+    4
    ],
    "wg": 32,
-   "module": 38,
+   "module": 40,
    "slm": 4096,
    "priv": 0,
    "spill": 0,
@@ -1023,13 +1059,84 @@
     8,
     8,
     8,
+    8,
     4,
     4,
     4
    ],
    "wg": 128,
-   "module": 37,
+   "module": 38,
    "slm": 2048,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_qsa_decode_map": {
+   "symbol": "_ZTSN3niq21NiqQsaDecodeMapBlocksE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    4
+   ],
+   "wg": 64,
+   "module": 39,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_qsa_pre_map": {
+   "symbol": "_ZTSN3niq21NiqQsaPrefillMapBuildE",
+   "args": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 64,
+   "module": 41,
+   "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_kv_page_xfer": {
+   "symbol": "_ZTSN3niq13NiqKvPageXferE",
+   "args": [
+    8,
+    8,
+    8,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4
+   ],
+   "wg": 64,
+   "module": 32,
+   "slm": 0,
    "priv": 0,
    "spill": 0,
    "req_wg": [
@@ -1050,7 +1157,7 @@
     4
    ],
    "wg": 256,
-   "module": 40,
+   "module": 44,
    "slm": 12320,
    "priv": 0,
    "spill": 0,
@@ -1070,7 +1177,7 @@
     8
    ],
    "wg": 64,
-   "module": 25,
+   "module": 26,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1094,7 +1201,7 @@
     4
    ],
    "wg": 256,
-   "module": 43,
+   "module": 48,
    "slm": 8192,
    "priv": 0,
    "spill": 0,
@@ -1116,7 +1223,7 @@
     4
    ],
    "wg": 64,
-   "module": 44,
+   "module": 49,
    "slm": 288,
    "priv": 0,
    "spill": 0,
@@ -1137,7 +1244,7 @@
     4
    ],
    "wg": 64,
-   "module": 45,
+   "module": 50,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1160,7 +1267,7 @@
     4
    ],
    "wg": 64,
-   "module": 46,
+   "module": 51,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1182,7 +1289,7 @@
     4
    ],
    "wg": 64,
-   "module": 47,
+   "module": 52,
    "slm": 19008,
    "priv": 0,
    "spill": 0,
@@ -1205,7 +1312,7 @@
     4
    ],
    "wg": 64,
-   "module": 33,
+   "module": 34,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1228,7 +1335,7 @@
     4
    ],
    "wg": 64,
-   "module": 32,
+   "module": 33,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1247,7 +1354,7 @@
     4
    ],
    "wg": 64,
-   "module": 42,
+   "module": 47,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1272,7 +1379,7 @@
     8
    ],
    "wg": 64,
-   "module": 34,
+   "module": 35,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1292,7 +1399,7 @@
     4
    ],
    "wg": 64,
-   "module": 29,
+   "module": 30,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1312,7 +1419,7 @@
     4
    ],
    "wg": 64,
-   "module": 26,
+   "module": 27,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1335,7 +1442,7 @@
     4
    ],
    "wg": 16,
-   "module": 36,
+   "module": 37,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1355,6 +1462,9 @@
     8,
     8,
     8,
+    8,
+    8,
+    8,
     4,
     4,
     4,
@@ -1363,12 +1473,10 @@
     4,
     4,
     4,
-    4,
-    4,
-    8
+    4
    ],
    "wg": 16,
-   "module": 39,
+   "module": 42,
    "slm": 4096,
    "priv": 0,
    "spill": 0,
@@ -1378,41 +1486,21 @@
     0
    ]
   },
-  "hc_down_r2": {
-   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_129EsimdHcDecodeDownInjectKernelILi2EEE",
+  "niq_qsa_score_paged": {
+   "symbol": "_ZTSN3niq20NiqQsaScoreHistPagedE",
    "args": [
     8,
     8,
     8,
     8,
     8,
+    8,
     4,
-    4,
-    4
-   ],
-   "wg": 16,
-   "module": 15,
-   "slm": 1024,
-   "priv": 0,
-   "spill": 0,
-   "req_wg": [
-    0,
-    0,
-    0
-   ]
-  },
-  "hc_up_r2": {
-   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_124EsimdHcDecodeUpMixKernelILi2ELi256EEE",
-   "args": [
-    8,
-    8,
-    8,
-    8,
     4
    ],
    "wg": 32,
-   "module": 20,
-   "slm": 1024,
+   "module": 43,
+   "slm": 18432,
    "priv": 0,
    "spill": 0,
    "req_wg": [
@@ -1421,9 +1509,12 @@
     0
    ]
   },
-  "hc_down_r3": {
-   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_129EsimdHcDecodeDownInjectKernelILi3EEE",
+  "niq_sdpa_pre_paged": {
+   "symbol": "_ZTSN3niq18NiqSdpaPreQsaPagedE",
    "args": [
+    8,
+    8,
+    8,
     8,
     8,
     8,
@@ -1431,74 +1522,16 @@
     8,
     4,
     4,
-    4
-   ],
-   "wg": 16,
-   "module": 16,
-   "slm": 1024,
-   "priv": 0,
-   "spill": 0,
-   "req_wg": [
-    0,
-    0,
-    0
-   ]
-  },
-  "hc_up_r3": {
-   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_124EsimdHcDecodeUpMixKernelILi3ELi256EEE",
-   "args": [
-    8,
-    8,
-    8,
-    8,
-    4
-   ],
-   "wg": 32,
-   "module": 21,
-   "slm": 1024,
-   "priv": 0,
-   "spill": 0,
-   "req_wg": [
-    0,
-    0,
-    0
-   ]
-  },
-  "hc_down_r4": {
-   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_129EsimdHcDecodeDownInjectKernelILi4EEE",
-   "args": [
-    8,
-    8,
-    8,
-    8,
-    8,
+    4,
+    4,
+    4,
     4,
     4,
     4
    ],
-   "wg": 16,
-   "module": 17,
-   "slm": 1024,
-   "priv": 0,
-   "spill": 0,
-   "req_wg": [
-    0,
-    0,
-    0
-   ]
-  },
-  "hc_up_r4": {
-   "symbol": "_ZTSU21cuid_2cbc97c5147e7979N5aurex12_GLOBAL__N_124EsimdHcDecodeUpMixKernelILi4ELi256EEE",
-   "args": [
-    8,
-    8,
-    8,
-    8,
-    4
-   ],
-   "wg": 32,
-   "module": 22,
-   "slm": 1024,
+   "wg": 4,
+   "module": 46,
+   "slm": 4096,
    "priv": 0,
    "spill": 0,
    "req_wg": [
