@@ -8,6 +8,7 @@ pub mod error;
 pub mod sampler;
 mod scheduler;
 pub(crate) mod st;
+pub mod tool_call;
 
 pub(crate) mod qwen4;
 pub mod sync;

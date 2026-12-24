@@ -1,10 +1,12 @@
 //! SSE 流式事件转换与断开取消。
 
 use super::types::{
-    ChatChunk, ChunkChoice, ChunkDelta, CompletionChunk, CompletionStreamChoice, Usage,
+    ChatChunk, ChunkChoice, ChunkDelta, CompletionChunk, CompletionStreamChoice, OutFunctionDelta,
+    OutToolCallDelta, Usage,
 };
 use axum::response::sse::Event;
 use nihility_iq_engine::engine::GenSummary;
+use nihility_iq_engine::tool_call::{StreamToolEvent, ToolStreamParser};
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::pin::Pin;
@@ -57,6 +59,8 @@ pub struct StreamMeta {
     pub mode: StreamMode,
     /// 是否附带用量帧
     pub include_usage: bool,
+    /// 工具描述列表
+    pub tools: Option<Vec<serde_json::Value>>,
 }
 
 /// 带取消保护的 SSE 流。
@@ -68,17 +72,21 @@ pub struct ChannelStream {
     role_sent: bool,
     ended: bool,
     done_sent: bool,
+    tool_parser: Option<ToolStreamParser>,
+    tool_index: usize,
     queue: VecDeque<Result<Event, Infallible>>,
 }
 
 impl ChannelStream {
     /// 构造流。
     #[must_use]
-    pub const fn new(
-        rx: UnboundedReceiver<DeltaMsg>,
-        cancel: Arc<AtomicBool>,
-        meta: StreamMeta,
-    ) -> Self {
+    pub fn new(rx: UnboundedReceiver<DeltaMsg>, cancel: Arc<AtomicBool>, meta: StreamMeta) -> Self {
+        let tool_parser = if matches!(meta.mode, StreamMode::Chat) {
+            let p = ToolStreamParser::new(meta.tools.as_deref());
+            if p.enabled() { Some(p) } else { None }
+        } else {
+            None
+        };
         Self {
             rx,
             cancel,
@@ -86,6 +94,8 @@ impl ChannelStream {
             role_sent: false,
             ended: false,
             done_sent: false,
+            tool_parser,
+            tool_index: 0,
             queue: VecDeque::new(),
         }
     }
@@ -184,10 +194,17 @@ impl futures_util::Stream for ChannelStream {
                     this.ended = true;
                 }
                 Poll::Ready(Some(DeltaMsg::Text { text, reasoning })) => {
-                    this.handle_text(text, reasoning);
+                    if reasoning || this.tool_parser.is_none() {
+                        this.handle_text(text, reasoning);
+                    } else if let Some(tp) = this.tool_parser.as_mut() {
+                        let events = tp.push(&text);
+                        for ev in events {
+                            this.apply_tool_event(ev);
+                        }
+                    }
                 }
                 Poll::Ready(Some(DeltaMsg::Done { summary })) => {
-                    this.handle_done(&summary);
+                    this.finish_stream(&summary);
                 }
                 Poll::Ready(Some(DeltaMsg::Failed { message })) => {
                     this.push_error(&message);
@@ -213,12 +230,14 @@ impl ChannelStream {
                         role,
                         content: None,
                         reasoning_content: Some(text),
+                        tool_calls: None,
                     }
                 } else {
                     ChunkDelta {
                         role,
                         content: Some(text),
                         reasoning_content: None,
+                        tool_calls: None,
                     }
                 };
                 self.push_chat(delta, None, None);
@@ -227,8 +246,54 @@ impl ChannelStream {
         }
     }
 
-    fn handle_done(&mut self, summary: &GenSummary) {
-        let reason = Some(summary.finish_reason.as_str().to_owned());
+    fn apply_tool_event(&mut self, ev: StreamToolEvent) {
+        match ev {
+            StreamToolEvent::Text(t) => self.handle_text(t, false),
+            StreamToolEvent::Call(c) => {
+                let args_json = c.arguments_json();
+                let role = if self.role_sent {
+                    None
+                } else {
+                    self.role_sent = true;
+                    Some("assistant")
+                };
+                let delta = ChunkDelta {
+                    role,
+                    content: None,
+                    reasoning_content: None,
+                    tool_calls: Some(vec![OutToolCallDelta {
+                        index: self.tool_index,
+                        id: Some(c.id),
+                        kind: Some("function"),
+                        function: OutFunctionDelta {
+                            name: Some(c.name),
+                            arguments: Some(args_json),
+                        },
+                    }]),
+                };
+                self.tool_index += 1;
+                self.push_chat(delta, None, None);
+            }
+        }
+    }
+
+    fn finish_stream(&mut self, summary: &GenSummary) {
+        let mut reason = summary.finish_reason.as_str().to_owned();
+        if let Some(tp) = self.tool_parser.as_mut() {
+            let (events, truncated) = tp.finish();
+            let emitted = tp.emitted_calls();
+            for ev in events {
+                self.apply_tool_event(ev);
+            }
+            if !truncated && emitted {
+                reason = "tool_calls".to_owned();
+            }
+        }
+        self.handle_done(summary, reason);
+    }
+
+    fn handle_done(&mut self, summary: &GenSummary, reason_str: String) {
+        let reason = Some(reason_str);
         let usage = Usage {
             prompt_tokens: summary.prompt_tokens,
             completion_tokens: summary.completion_tokens,
@@ -241,6 +306,7 @@ impl ChannelStream {
                         role: None,
                         content: None,
                         reasoning_content: None,
+                        tool_calls: None,
                     },
                     reason,
                     None,

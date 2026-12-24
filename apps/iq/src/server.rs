@@ -280,10 +280,13 @@ async fn chat_completions(
     if req.reasoning_effort.is_some() {
         kw.reasoning_effort = req.reasoning_effort.clone();
     }
+    let no_tools =
+        matches!(req.tool_choice.as_ref(), Some(types::ToolChoiceField::Mode(m)) if m == "none");
+    let tools_opt = if no_tools { None } else { req.tools.clone() };
     let opts = TemplateOptions {
         enable_thinking: kw.enable_thinking,
         reasoning_effort: kw.reasoning_effort,
-        tools: req.tools.clone(),
+        tools: tools_opt.clone(),
     };
     let mut image_sources: Vec<String> = Vec::new();
     for m in &req.messages {
@@ -346,6 +349,7 @@ async fn chat_completions(
                 .and_then(|o| o.include_usage)
                 .unwrap_or(false),
             mode: StreamMode::Chat,
+            tools: tools_opt,
         },
     )
     .await
@@ -405,6 +409,7 @@ async fn completions(
                 .and_then(|o| o.include_usage)
                 .unwrap_or(false),
             mode: StreamMode::Completion,
+            tools: None,
         },
     )
     .await

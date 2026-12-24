@@ -66,6 +66,20 @@ pub struct ChatRequest {
     /// 工具描述列表
     #[serde(default)]
     pub tools: Option<Vec<serde_json::Value>>,
+    /// 工具选择方式
+    #[serde(default)]
+    pub tool_choice: Option<ToolChoiceField>,
+}
+
+/// 工具选择方式。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum ToolChoiceField {
+    /// 字符串模式
+    Mode(String),
+    /// 指定工具对象
+    #[allow(dead_code, reason = "仅用于反序列化匹配工具选择类型")]
+    Named(serde_json::Value),
 }
 
 /// 补全请求。
@@ -157,10 +171,60 @@ pub struct OutMessage {
     /// 角色
     pub role: &'static str,
     /// 正文
-    pub content: String,
+    pub content: Option<String>,
     /// 思考正文
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_content: Option<String>,
+    /// 工具调用列表
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<OutToolCall>>,
+}
+
+/// 非流式工具调用。
+#[derive(Debug, Serialize)]
+pub struct OutToolCall {
+    /// 调用编号
+    pub id: String,
+    /// 调用类型
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    /// 函数调用体
+    pub function: OutFunctionCall,
+}
+
+/// 非流式函数调用体。
+#[derive(Debug, Serialize)]
+pub struct OutFunctionCall {
+    /// 函数名
+    pub name: String,
+    /// 参数 JSON 串
+    pub arguments: String,
+}
+
+/// 流式工具调用增量。
+#[derive(Debug, Serialize)]
+pub struct OutToolCallDelta {
+    /// 调用序号
+    pub index: usize,
+    /// 首帧编号
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// 首帧类型
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<&'static str>,
+    /// 函数增量体
+    pub function: OutFunctionDelta,
+}
+
+/// 流式函数增量体。
+#[derive(Debug, Serialize)]
+pub struct OutFunctionDelta {
+    /// 函数名
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// 参数片段
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<String>,
 }
 
 /// 非流式选择项。
@@ -203,6 +267,9 @@ pub struct ChunkDelta {
     /// 思考增量
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_content: Option<String>,
+    /// 工具调用增量
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<OutToolCallDelta>>,
 }
 
 /// 流式选择项。

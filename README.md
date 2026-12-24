@@ -5,9 +5,9 @@
 ## 特性
 
 - **原生性能**：INT6 group-64 专家常驻 USM 主机内存（约 25.17 GB）+ BF16 主干常驻显存（16 GB 显卡可跑），DG2 XMX 加速矩阵运算。
-- **并发连续批处理与 KV 复用**：`--max-batch`（默认 4）路批解码与分块 prefill 交错；共享分页 KV 池 + GPU 热页 / SSD KV+GDN 快照两级前缀复用（`serve` 默认 32GB SSD 预算）。A770 实测单流 8k prefill 约 2,683 tok/s、decode 约 27 tok/s，4 路并发聚合 decode 约 49 tok/s。
+- **并发连续批处理与 KV 复用**：`--max-batch`（默认 4）路批解码与分块 prefill 交错；共享分页 KV 池 + GPU 热页 / SSD KV+GDN 快照两级前缀复用（`serve` 默认 32GB SSD 预算）。A770 实测单流 8k prefill 约 2,729 tok/s、decode 约 37.5 tok/s，4 路并发聚合 decode 约 85 tok/s。
 - **长上下文与确定性**：默认 40k 上下文，32k 非重复文本重复全量 prefill 贪心输出逐字节一致。
-- **多模态与 OpenAI 兼容**：支持单图/多图输入、图像特征与前缀缓存（按图像内容哈希防串缓存）与思考模式，提供兼容 OpenAI 的 HTTP/SSE 接口（支持 Bearer Token 鉴权）。
+- **多模态与 OpenAI 兼容**：支持单图/多图输入、图像特征与前缀缓存（按图像内容哈希防串缓存）与思考模式，提供兼容 OpenAI 的 HTTP/SSE 接口（支持 Bearer Token 鉴权、Function Calling 工具调用）。
 
 ## 仓库结构
 

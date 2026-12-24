@@ -98,7 +98,7 @@ pub struct FunctionCall {
     /// 函数名
     pub name: String,
     /// 参数
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::tool_call::deserialize_arguments")]
     pub arguments: serde_json::Value,
 }
 
@@ -269,7 +269,7 @@ fn render_tools(
         } else if let Some(func) = obj.get("function") {
             serde_json::to_string(&serde_json::json!({ "type": "function", "function": func }))?
         } else {
-            return Err(EngineError::new("工具定义缺少 function 字段"));
+            serde_json::to_string(&serde_json::json!({ "type": "function", "function": tool }))?
         };
         b.text(&serialized);
         b.text("\n");
@@ -291,7 +291,14 @@ fn render_tool_calls(
         b.text("\n<function=");
         b.text(&call.function.name);
         b.text(">\n");
-        if let Some(map) = call.function.arguments.as_object() {
+        let map = if call.function.arguments.is_null() {
+            None
+        } else if let Some(m) = call.function.arguments.as_object() {
+            Some(m)
+        } else {
+            return Err(EngineError::new("工具 arguments 必须是 JSON 对象"));
+        };
+        if let Some(map) = map {
             for (k, v) in map {
                 b.text("<parameter=");
                 b.text(k);

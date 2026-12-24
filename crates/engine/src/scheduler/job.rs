@@ -13,6 +13,8 @@ use crate::tokenizer::{StreamDecoder, Tokenizer};
 pub struct SpecialIds {
     pub think_start: u32,
     pub think_end: u32,
+    pub tool_call_start: u32,
+    pub tool_call_end: u32,
     pub eos: u32,
     pub pad: u32,
     pub eot: u32,
@@ -98,6 +100,23 @@ impl RowOutputState {
         self.completion_tokens += 1;
         if tok_id == self.ids.eos || tok_id == self.ids.pad || tok_id == self.ids.eot {
             return Some(FinishReason::Stop);
+        }
+        if !self.in_think
+            && (tok_id == self.ids.tool_call_start || tok_id == self.ids.tool_call_end)
+        {
+            let tail = self.decoder.flush();
+            if !tail.is_empty() && !self.emit_text(out, tail, false) {
+                return Some(FinishReason::Cancelled);
+            }
+            let tag = if tok_id == self.ids.tool_call_start {
+                "<tool_call>"
+            } else {
+                "</tool_call>"
+            };
+            if !self.emit_text(out, tag.to_owned(), false) {
+                return Some(FinishReason::Cancelled);
+            }
+            return None;
         }
         if tok_id == self.ids.think_start || tok_id == self.ids.think_end {
             let tail = self.decoder.flush();

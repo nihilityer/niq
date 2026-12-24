@@ -2,13 +2,15 @@
 
 use super::stream::{ChannelStream, DeltaMsg, StreamMeta, StreamMode};
 use super::types::{
-    ChatResponse, CompletionChoice, CompletionResponse, OutChoice, OutMessage, Usage,
+    ChatResponse, CompletionChoice, CompletionResponse, OutChoice, OutFunctionCall, OutMessage,
+    OutToolCall, Usage,
 };
 use super::{AppState, err_resp, next_req_id};
 use axum::http::StatusCode;
 use axum::response::sse::Sse;
 use axum::response::{IntoResponse, Json, Response};
 use nihility_iq_engine::engine::GenSummary;
+use nihility_iq_engine::tool_call::parse_output;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -20,6 +22,7 @@ pub struct StreamSetup {
     pub stream: bool,
     pub include_usage: bool,
     pub mode: StreamMode,
+    pub tools: Option<Vec<serde_json::Value>>,
 }
 
 pub(super) async fn respond(state: &AppState, setup: StreamSetup) -> Response {
@@ -30,10 +33,12 @@ pub(super) async fn respond(state: &AppState, setup: StreamSetup) -> Response {
             created: state.created,
             mode: setup.mode,
             include_usage: setup.include_usage,
+            tools: setup.tools.clone(),
         };
         let s = ChannelStream::new(setup.rx, setup.cancel, meta);
         return Sse::new(s).into_response();
     }
+    let tools = setup.tools.clone();
     match await_full(setup.rx).await {
         Ok((content, reasoning, summary)) => {
             let usage = Usage {
@@ -44,27 +49,63 @@ pub(super) async fn respond(state: &AppState, setup: StreamSetup) -> Response {
             let reason = summary.finish_reason.as_str().to_owned();
             let id = next_req_id(state);
             match setup.mode {
-                StreamMode::Chat => Json(ChatResponse {
-                    id,
-                    object: "chat.completion",
-                    created: state.created,
-                    model: setup.model,
-                    choices: vec![OutChoice {
-                        index: 0,
-                        message: OutMessage {
-                            role: "assistant",
-                            content,
-                            reasoning_content: if reasoning.is_empty() {
-                                None
-                            } else {
-                                Some(reasoning)
+                StreamMode::Chat => {
+                    let parsed = parse_output(&content, tools.as_deref());
+                    let has_calls = !parsed.calls.is_empty();
+                    let tool_calls = if has_calls {
+                        Some(
+                            parsed
+                                .calls
+                                .into_iter()
+                                .map(|c| {
+                                    let arguments = c.arguments_json();
+                                    OutToolCall {
+                                        id: c.id,
+                                        kind: "function",
+                                        function: OutFunctionCall {
+                                            name: c.name,
+                                            arguments,
+                                        },
+                                    }
+                                })
+                                .collect(),
+                        )
+                    } else {
+                        None
+                    };
+                    let out_content = if has_calls && parsed.content.is_empty() {
+                        None
+                    } else {
+                        Some(parsed.content)
+                    };
+                    let finish = if has_calls && !parsed.incomplete {
+                        "tool_calls".to_owned()
+                    } else {
+                        reason
+                    };
+                    Json(ChatResponse {
+                        id,
+                        object: "chat.completion",
+                        created: state.created,
+                        model: setup.model,
+                        choices: vec![OutChoice {
+                            index: 0,
+                            message: OutMessage {
+                                role: "assistant",
+                                content: out_content,
+                                reasoning_content: if reasoning.is_empty() {
+                                    None
+                                } else {
+                                    Some(reasoning)
+                                },
+                                tool_calls,
                             },
-                        },
-                        finish_reason: reason,
-                    }],
-                    usage,
-                })
-                .into_response(),
+                            finish_reason: finish,
+                        }],
+                        usage,
+                    })
+                    .into_response()
+                }
                 StreamMode::Completion => Json(CompletionResponse {
                     id,
                     object: "text_completion",

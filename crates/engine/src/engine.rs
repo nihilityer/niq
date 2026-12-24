@@ -191,6 +191,8 @@ impl Engine {
         let special_ids = SpecialIds {
             think_start: tok.special_id("<think>")?,
             think_end: tok.special_id("</think>")?,
+            tool_call_start: tok.special_id("<tool_call>")?,
+            tool_call_end: tok.special_id("</tool_call>")?,
             eos: tok.eos_id,
             pad: tok.pad_id,
             eot: tok.special_id("<|endoftext|>").unwrap_or(248044),
