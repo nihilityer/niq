@@ -873,6 +873,42 @@ struct NiqDequantInt6 {
     }
 };
 
+inline float dot_i6_u32x3(const uint8_t* packed_row, const bf16* scales, const bf16* x, int k_dim, int lane) {
+    const uint32_t* wr = reinterpret_cast<const uint32_t*>(packed_row);
+    const int nch = k_dim >> 8;
+    float acc = 0.0f;
+    #pragma unroll
+    for (int ch = 0; ch < nch; ++ch) {
+        const uint32_t* wp = wr + ch * 48 + static_cast<int>(lane) * 3;
+        const uint32_t w0 = wp[0];
+        const uint32_t w1 = wp[1];
+        const uint32_t w2 = wp[2];
+        const bf16* xp = x + ch * 256 + static_cast<int>(lane) * 16;
+        const sycl::vec<bf16, 8> xv0 = *reinterpret_cast<const sycl::vec<bf16, 8>*>(xp);
+        const sycl::vec<bf16, 8> xv1 = *reinterpret_cast<const sycl::vec<bf16, 8>*>(xp + 8);
+        const float xf[16] = {
+            static_cast<float>(xv0[0]), static_cast<float>(xv0[1]), static_cast<float>(xv0[2]), static_cast<float>(xv0[3]),
+            static_cast<float>(xv0[4]), static_cast<float>(xv0[5]), static_cast<float>(xv0[6]), static_cast<float>(xv0[7]),
+            static_cast<float>(xv1[0]), static_cast<float>(xv1[1]), static_cast<float>(xv1[2]), static_cast<float>(xv1[3]),
+            static_cast<float>(xv1[4]), static_cast<float>(xv1[5]), static_cast<float>(xv1[6]), static_cast<float>(xv1[7]),
+        };
+        float part = 0.0f;
+        #pragma unroll
+        for (int j = 0; j < 16; ++j) {
+            const int pos = j * 6;
+            const int wi = pos >> 5;
+            const int bo = pos & 31;
+            const uint32_t lo = (wi == 0) ? w0 : ((wi == 1) ? w1 : w2);
+            const uint32_t hi = (wi == 0) ? w1 : ((wi == 1) ? w2 : 0u);
+            const uint64_t pw = static_cast<uint64_t>(lo) | (static_cast<uint64_t>(hi) << 32);
+            const uint32_t q = static_cast<uint32_t>(pw >> bo) & 63u;
+            part += (static_cast<float>(q) - 32.0f) * xf[j];
+        }
+        acc += part * static_cast<float>(scales[ch * 4 + (static_cast<int>(lane) >> 2)]);
+    }
+    return acc;
+}
+
 struct NiqMoeGuInt6 {
     const NiqInt6MoeDesc* descs;
     const int* slot_map;
@@ -896,30 +932,16 @@ struct NiqMoeGuInt6 {
         if (gslot < 0) return;
 
         const NiqInt6Slot& slot = descs[gslot].gu;
-        const int nblk = hidden >> 6;
         const size_t row_bytes = static_cast<size_t>((hidden * 3) >> 2);
-        auto dot_one = [&](int c_row) -> float {
-            const uint8_t* wr = slot.packed + static_cast<size_t>(c_row) * row_bytes;
-            const bf16* sr = slot.scales + static_cast<size_t>(c_row) * nblk;
-            float acc = 0.0f;
-            for (int g = 0; g < nblk; ++g) {
-                const uint32_t w24 = load_w24_i6(wr + static_cast<size_t>(g) * 48 + static_cast<size_t>(lane) * 3);
-                const float sc = static_cast<float>(sr[g]);
-                const bf16* xp = x + static_cast<size_t>(g) * 64 + static_cast<size_t>(lane) * 4;
-                float bsum = 0.0f;
-#pragma unroll
-                for (int j = 0; j < 4; ++j) {
-                    const uint32_t u = (w24 >> (6 * j)) & 63u;
-                    bsum += (static_cast<float>(u) - 32.0f) * static_cast<float>(xp[j]);
-                }
-                acc += bsum * sc;
-            }
-            return sycl::reduce_over_group(sg, acc, sycl::plus<float>());
-        };
-        const float gval = dot_one(c);
-        const float uval = dot_one(c + inter);
+        const float gval = dot_i6_u32x3(slot.packed + static_cast<size_t>(c) * row_bytes,
+                                        slot.scales + static_cast<size_t>(c) * (hidden >> 6), x, hidden, lane);
+        const int cu = c + inter;
+        const float uval = dot_i6_u32x3(slot.packed + static_cast<size_t>(cu) * row_bytes,
+                                        slot.scales + static_cast<size_t>(cu) * (hidden >> 6), x, hidden, lane);
+        const float gv = sycl::reduce_over_group(sg, gval, sycl::plus<float>());
+        const float uv = sycl::reduce_over_group(sg, uval, sycl::plus<float>());
         if (lane == 0) {
-            h[static_cast<size_t>(t) * inter + c] = bf16(silu_f(gval) * uval);
+            h[static_cast<size_t>(t) * inter + c] = bf16(silu_f(gv) * uv);
         }
     }
 };
@@ -947,23 +969,9 @@ struct NiqMoeDownInt6 {
         if (gslot < 0) return;
 
         const NiqInt6Slot& slot = descs[gslot].dn;
-        const uint8_t* wr = slot.packed + static_cast<size_t>(c) * static_cast<size_t>((inter * 3) >> 2);
-        const bf16* sr = slot.scales + static_cast<size_t>(c) * (inter >> 6);
-        const bf16* xv = h + static_cast<size_t>(t) * inter;
-        const int nblk = inter >> 6;
-        float acc = 0.0f;
-        for (int g = 0; g < nblk; ++g) {
-            const uint32_t w24 = load_w24_i6(wr + static_cast<size_t>(g) * 48 + static_cast<size_t>(lane) * 3);
-            const float sc = static_cast<float>(sr[g]);
-            const bf16* xp = xv + static_cast<size_t>(g) * 64 + static_cast<size_t>(lane) * 4;
-            float bsum = 0.0f;
-#pragma unroll
-            for (int j = 0; j < 4; ++j) {
-                const uint32_t u = (w24 >> (6 * j)) & 63u;
-                bsum += (static_cast<float>(u) - 32.0f) * static_cast<float>(xp[j]);
-            }
-            acc += bsum * sc;
-        }
+        const size_t row_bytes = static_cast<size_t>((inter * 3) >> 2);
+        const float acc = dot_i6_u32x3(slot.packed + static_cast<size_t>(c) * row_bytes,
+                                       slot.scales + static_cast<size_t>(c) * (inter >> 6), h + static_cast<size_t>(t) * inter, inter, lane);
         const float total = sycl::reduce_over_group(sg, acc, sycl::plus<float>());
         if (lane == 0) {
             down_acc[static_cast<size_t>(t) * hidden + c] = total;

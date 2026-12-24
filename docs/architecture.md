@@ -10,9 +10,9 @@
 ## 精度与显存预算
 
 - **驻留精度**：非专家主干、`lm_head`、PLE 投影与视觉塔为 BF16 常驻显存；KV 为 BF16，GDN 循环状态为 F32。专家为 group-64 INT6（相对 RMS 误差约 2.43%），PLE 嵌入为行级 INT8。
-- **专家驻留**：全部 40 层 INT6 专家（约 25.17 GB）常驻 USM 锁页主机内存，prefill/decode 直接从主机内存 DMA，运行期不读 SSD。每专家 slab 为 2,457,600 字节。
-- **显存预算**：总安全预算 14.6 GB。专家槽数取预算与剩余显存允许值的较小者，硬校验每层的专家槽数 ≥ `max_batch * 8`，不足时报错并提示调低 `--kv-pool-gb` 或 `--max-batch`（`--ctx 40960` 下 `max_batch=4` 实测约 41 槽/层）。
-- **专家计算**：prefill 未命中专家 DMA 到显存 arena 反量化后走 XMX BF16 分组 GEMM；decode 每层按当前批所有行 top-8 的并集去重补槽后执行 INT6 路由专家 GEMV。
+- **专家驻留**：全部 40 层 INT6 专家（约 25.17 GB）常驻 USM 锁页主机内存，运行期不读 SSD。每专家 slab 为 2,457,600 字节；prefill 非驻留专家经 arena 暂存反量化，decode 优先读显存专家槽，未命中专家从主机 slab DMA 补槽。
+- **显存预算**：总安全预算 15.5 GB。专家槽数取预算与剩余显存允许值的较小者，硬校验每层的专家槽数 ≥ `max_batch * 8`，不足时报错并提示调低 `--kv-pool-gb` 或 `--max-batch`（`--ctx 40960` 下 `max_batch=1` 实测约 68 槽/层，`max_batch=4` 约 50 槽/层）。
+- **专家计算**：prefill 未命中专家 DMA 到显存 arena 反量化后走 XMX BF16 分组 GEMM；decode 每层按当前批所有行 top-8 的并集去重补槽后执行 INT6 路由专家 GEMV（向量化 uint32 字解包 + 向量 `x` 加载）。专家槽采用每 64 token 频率分减半衰减的 LFU 策略替换，同分按最近最少使用次序决胜。
 
 ## 连续批调度与槽位不变量
 

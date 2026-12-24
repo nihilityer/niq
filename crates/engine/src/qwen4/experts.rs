@@ -113,7 +113,11 @@ pub struct DecodeExpertCache {
     slot_expert: Vec<Vec<i32>>,
     expert_slot: Vec<Vec<i32>>,
     lru: Vec<Vec<u64>>,
+    /// 频率分
+    score: Vec<Vec<f32>>,
     tick: u64,
+    /// 衰减计数
+    decay_ctr: u32,
 }
 
 impl DecodeExpertCache {
@@ -147,7 +151,9 @@ impl DecodeExpertCache {
             slot_expert: vec![vec![-1; spl]; N_LAYERS],
             expert_slot: vec![vec![-1; N_EXPERTS]; N_LAYERS],
             lru: vec![vec![0; spl]; N_LAYERS],
+            score: vec![vec![0.0; N_EXPERTS]; N_LAYERS],
             tick: 1,
+            decay_ctr: 0,
         })
     }
 
@@ -159,17 +165,18 @@ impl DecodeExpertCache {
         if let Some(pos) = se.iter().position(|&e| e < 0) {
             return Ok(pos);
         }
-        let mut best: Option<(usize, u64)> = None;
+        let mut best: Option<(usize, f32, u64)> = None;
         for (s, &eid) in se.iter().enumerate() {
             if ids.contains(&eid) {
                 continue;
             }
             let age = self.lru[layer][s];
-            if best.map(|(_, t)| age < t).unwrap_or(true) {
-                best = Some((s, age));
+            let sc = self.score[layer][usize::try_from(eid).unwrap_or(0).min(N_EXPERTS - 1)];
+            if best.is_none_or(|(_, bs, bt)| (sc, age) < (bs, bt)) {
+                best = Some((s, sc, age));
             }
         }
-        best.map(|(s, _)| s)
+        best.map(|(s, _, _)| s)
             .ok_or_else(|| EngineError::new("专家池过小无法容纳当前 top-k"))
     }
 
@@ -190,6 +197,19 @@ impl DecodeExpertCache {
             if !unique_ids.contains(&e) {
                 unique_ids.push(e);
             }
+        }
+        if layer == 0 {
+            self.decay_ctr += 1;
+            if self.decay_ctr.is_multiple_of(64) {
+                for row in &mut self.score {
+                    for v in row {
+                        *v *= 0.5;
+                    }
+                }
+            }
+        }
+        for &e in &unique_ids {
+            self.score[layer][e] += 1.0;
         }
         let hits = unique_ids
             .iter()

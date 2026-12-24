@@ -18,6 +18,8 @@ use super::snap_store::KvSnapshotStore;
 use super::types::*;
 use super::weights::{Uploader, layer_prefix, load_weights};
 
+const VRAM_BUDGET_BYTES: usize = 15_500_000_000;
+
 fn expert_slots_per_layer(gb: f64) -> usize {
     #[allow(
         clippy::cast_possible_truncation,
@@ -106,7 +108,7 @@ impl Qwen4Model {
         let mrope_dev = ctx.alloc_device(kv_stride * 3 * 4)?;
         let mrope_host = ctx.alloc_host((chunk_cap + 4) * 3 * 4)?;
         let used_base = ctx.allocated_device_bytes();
-        let budget_total: usize = 14_600_000_000;
+        let budget_total: usize = VRAM_BUDGET_BYTES;
         if used_base >= budget_total {
             return Err(EngineError::new(format!(
                 "基础权重与 KV 池显存 {used_base} 超出安全预算 {budget_total}"
