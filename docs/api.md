@@ -12,7 +12,7 @@ niq serve -m models/qwen4-35b-a3b --port 8091 --model-id qwen4-35b-a3b
 - `GET /v1/models`：模型列表。
 - `POST /v1/chat/completions`：对话补全（支持 `stream` SSE 流式、`enable_thinking` / `reasoning_effort` 思考控制、`max_tokens` / `max_completion_tokens` 等字段）。
 - `POST /v1/completions`：文本补全。
-- `GET /metrics`：运行指标（累计提示/生成 token、prefill/decode 吞吐等）。
+- `GET /metrics`：运行指标（累计提示/生成 token、最近 prefill/decode 吞吐、当前活跃请求数与解码批大小、前缀缓存命中统计等，见下表）。
 
 通过 `--api-key <key>` 或环境变量 `NIQ_API_KEY` 开启 Bearer 认证（请求头 `Authorization: Bearer <key>`）。
 
@@ -28,3 +28,25 @@ niq serve -m models/qwen4-35b-a3b --port 8091 --model-id qwen4-35b-a3b
 - 本地文件路径或 `file://` 路径。
 
 暂不支持远程 `http(s)://` 图片 URL，请先下载到本地或转成 base64 `data:` URL。图像解码支持 PNG 与 JPEG。
+
+## 并发调度与 KV 缓存相关启动参数
+
+`niq serve` 支持同时处理多个并发请求：最多 `--max-batch` 个请求占用 GPU 执行槽位（prefill 分块与 decode 批交错推进），其余请求在引擎内 FIFO 排队。
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--max-batch <N>` | `4` | 并发执行槽位数（1..=4），同时限制最大 decode batch 行数 |
+| `--prefill-chunk <N>` | `4096` | 有 decode 负载时单个 prefill 块的 token 数（128 的倍数且不超过 8192）。块越小 decode 间隔（ITL）越低，但分块 prefill 吞吐越低；无其它 decode 负载时也按此块预算公平轮询 |
+| `--kv-pool-gb <GB>` | `0`（自动） | 共享分页 KV 池显存预算（GB）。自动模式下 `max_batch=1` 约分配 1 个 `max_ctx` 容量，`max_batch>1` 约分配 2.5 GB。过小无法满足单 `max_ctx` 序列页数或使专家缓存槽低于 `max_batch*8` 时启动报错 |
+| `--kv-cache-dir <PATH>` | `~/.cache/nihility-iq/kv`（遵循 `XDG_CACHE_HOME`） | SSD KV+GDN 快照目录。请勿放在内存盘 `/tmp` 或模型权重目录中 |
+| `--kv-cache-gb <GB>` | `32.0` | SSD 快照磁盘预算（GB，LRU 淘汰未引用快照）。设为 `0` **显式关闭** SSD 快照读写与跨请求快照前缀复用（仍保留同槽位驻留前缀复用与分页池） |
+
+### 前缀复用范围与指标
+
+- **同槽位驻留延续**：请求完成后循环状态与 KV 页暂留槽位；后续纯文本请求若 `prompt` 严格延续该槽位已有 `history` 则直接零拷贝续写（同 prompt 精确延续直接复用槽位末尾 logits）。
+- **跨请求 SSD 快照复用**：纯文本请求在 prompt 结束和生成结束时去重保存快照，支持多轮对话/共享前缀/精确 prompt 命中（精确命中时跳过 prefill）。多模态（含 `image_url`）请求参与并发分页调度与 batch decode，但不参与跨请求文本快照复用。
+- `/metrics` 中新增字段：
+  - `active_requests`：当前引擎内活跃调度请求数；`decode_batch`：当前解码批大小。
+  - `gpu_hit_tokens` / `ssd_hit_tokens`：由 GPU 分页池热页缓存命中 / SSD 快照恢复提供的累计前缀 token 数。
+  - `ssd_cache_entries`：当前 SSD 快照索引条目数（每次调度轮实时刷新）。
+- `niq bench` 支持 `--batch <1..4>`（并发请求批大小）、`--prefill-chunk <N>`（单块 prefill token 数，默认 8192）与 `--kv-pool-gb <GB>`（KV 池显存预算 GB，默认 0 自动）。`--batch 1` 保持单流报告字段，`--batch > 1` 输出聚合/单流 decode 吞吐、墙钟耗时、池页统计与 `errors` 列表。

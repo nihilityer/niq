@@ -1,15 +1,17 @@
-//! 推理工作线程与指标维护。
+//! 推理工作线程与指标维护（连续批调度泵）。
 
 use super::stream::DeltaMsg;
 use super::{AppState, ServeOptions, epoch_secs};
 use nihility_iq_engine::chat::{Message, TemplateOptions};
-use nihility_iq_engine::engine::{Engine, EngineConfig, GenSummary};
+use nihility_iq_engine::engine::{Engine, EngineConfig, EngineEvent, EngineJobSpec, GenSummary};
 use nihility_iq_engine::sampler::SampleParams;
 use nihility_iq_engine::tokenizer::Tokenizer;
 use nihility_iq_engine::vision::{ImageInput, MultimodalRequest};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
 pub struct MmJobData {
@@ -51,6 +53,10 @@ pub struct MetricsSnapshot {
     pub last_hit_rate: f64,
     /// 工作线程错误信息
     pub worker_error: Option<String>,
+    /// 活跃调度请求数
+    pub active_requests: usize,
+    /// 当前解码批大小
+    pub decode_batch: usize,
     /// GPU 页缓存命中 token 累计
     pub gpu_hit_tokens: u64,
     /// SSD 恢复命中 token 累计
@@ -59,10 +65,17 @@ pub struct MetricsSnapshot {
     pub ssd_cache_entries: usize,
 }
 
+struct JobCtx {
+    out: UnboundedSender<DeltaMsg>,
+    rx: mpsc::Receiver<EngineEvent>,
+    cancel: Arc<AtomicBool>,
+    done: bool,
+}
+
 pub fn spawn_worker(opts: &ServeOptions) -> Result<Arc<AppState>, String> {
     let tok = Arc::new(Tokenizer::from_hf_dir(&opts.model_path).map_err(|e| e.message)?);
 
-    let (tx, rx) = std::sync::mpsc::channel::<GenerateJob>();
+    let (tx, rx) = mpsc::channel::<GenerateJob>();
     let ready = Arc::new(AtomicBool::new(false));
     let metrics = Arc::new(Mutex::new(MetricsSnapshot::default()));
     let engine_cfg = EngineConfig {
@@ -99,9 +112,103 @@ pub fn spawn_worker(opts: &ServeOptions) -> Result<Arc<AppState>, String> {
     }))
 }
 
+fn submit_one(engine: &mut Engine, job: GenerateJob, ctxs: &mut Vec<JobCtx>) {
+    let GenerateJob {
+        prompt_ids,
+        mm,
+        sample,
+        max_new,
+        stop,
+        cancel,
+        out,
+    } = job;
+    let (prompt_ids, mm_data) = match mm {
+        Some(mm) => {
+            let req = MultimodalRequest {
+                messages: &mm.messages,
+                opts: &mm.opts,
+                images: &mm.images,
+            };
+            match engine.prepare_multimodal_job(req) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    drop(out.send(DeltaMsg::Failed { message: e.message }));
+                    return;
+                }
+            }
+        }
+        None => (prompt_ids, None),
+    };
+    let (tx, rx) = mpsc::channel::<EngineEvent>();
+    let spec = EngineJobSpec {
+        prompt_ids,
+        mm: mm_data,
+        sample,
+        max_new,
+        stop,
+        cancel: Arc::clone(&cancel),
+        out: tx,
+    };
+    match engine.enqueue_job(spec) {
+        Ok(_) => ctxs.push(JobCtx {
+            out,
+            rx,
+            cancel,
+            done: false,
+        }),
+        Err(e) => {
+            drop(out.send(DeltaMsg::Failed { message: e.message }));
+        }
+    }
+}
+
+fn drain_ctxs(ctxs: &mut Vec<JobCtx>, metrics: &Arc<Mutex<MetricsSnapshot>>, engine: &Engine) {
+    for ctx in ctxs.iter_mut() {
+        loop {
+            match ctx.rx.try_recv() {
+                Ok(EngineEvent::Text { text, reasoning }) => {
+                    if ctx.out.send(DeltaMsg::Text { text, reasoning }).is_err() {
+                        ctx.cancel.store(true, Ordering::Relaxed);
+                        ctx.done = true;
+                        break;
+                    }
+                }
+                Ok(EngineEvent::Done { summary }) => {
+                    drop(ctx.out.send(DeltaMsg::Done { summary }));
+                    update_metrics(metrics, engine, &summary);
+                    ctx.done = true;
+                    break;
+                }
+                Ok(EngineEvent::Failed { message }) => {
+                    drop(ctx.out.send(DeltaMsg::Failed { message }));
+                    ctx.done = true;
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    ctx.done = true;
+                    break;
+                }
+            }
+        }
+    }
+    ctxs.retain(|c| !c.done);
+}
+
+fn update_live_metrics(metrics: &Arc<Mutex<MetricsSnapshot>>, engine: &Engine) {
+    let sm = engine.scheduler_metrics();
+    if let Ok(mut m) = metrics.lock() {
+        m.active_requests = sm.active_jobs;
+        m.decode_batch = sm.decode_batch;
+        m.gpu_hit_tokens = sm.gpu_hit_tokens;
+        m.ssd_hit_tokens = sm.ssd_hit_tokens;
+        m.ssd_cache_entries = sm.ssd_entries;
+    }
+}
+
 fn run_engine_worker(
     cfg: &EngineConfig,
-    rx: &std::sync::mpsc::Receiver<GenerateJob>,
+    rx: &mpsc::Receiver<GenerateJob>,
     ready: &AtomicBool,
     metrics: &Arc<Mutex<MetricsSnapshot>>,
 ) {
@@ -118,56 +225,49 @@ fn run_engine_worker(
     ready.store(true, Ordering::Relaxed);
     tracing::info!("推理引擎加载完成");
 
-    while let Ok(job) = rx.recv() {
-        let out = job.out.clone();
-        let cancel = Arc::clone(&job.cancel);
-        let mut cb = move |text: &str, reasoning: bool| -> bool {
-            if cancel.load(Ordering::Relaxed) {
-                return false;
-            }
-            out.send(DeltaMsg::Text {
-                text: text.to_owned(),
-                reasoning,
-            })
-            .is_ok()
-        };
-        let res = match &job.mm {
-            Some(mm) => engine.generate_multimodal(
-                MultimodalRequest {
-                    messages: &mm.messages,
-                    opts: &mm.opts,
-                    images: &mm.images,
-                },
-                Some(job.sample),
-                job.max_new,
-                &job.stop,
-                &mut cb,
-            ),
-            None => engine.generate(
-                &job.prompt_ids,
-                Some(job.sample),
-                job.max_new,
-                &job.stop,
-                &mut cb,
-            ),
-        };
-        match res {
-            Ok(summary) => {
-                update_metrics(metrics, &engine, &summary);
-                if job.out.send(DeltaMsg::Done { summary }).is_err() {
-                    tracing::debug!("结果接收通道已关闭");
-                }
-            }
-            Err(e) => {
-                if job
-                    .out
-                    .send(DeltaMsg::Failed { message: e.message })
-                    .is_err()
-                {
-                    tracing::debug!("结果接收通道已关闭");
+    let mut ctxs: Vec<JobCtx> = Vec::new();
+    let mut incoming_closed = false;
+    loop {
+        loop {
+            match rx.try_recv() {
+                Ok(job) => submit_one(&mut engine, job, &mut ctxs),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    incoming_closed = true;
+                    break;
                 }
             }
         }
+
+        if !engine.has_work() && ctxs.is_empty() {
+            if incoming_closed {
+                break;
+            }
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(job) => submit_one(&mut engine, job, &mut ctxs),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+
+        match engine.pump() {
+            Ok(_) => {}
+            Err(e) => {
+                if let Ok(mut m) = metrics.lock() {
+                    m.worker_error = Some(e.message.clone());
+                }
+                ready.store(false, Ordering::Relaxed);
+                for ctx in &ctxs {
+                    drop(ctx.out.send(DeltaMsg::Failed {
+                        message: e.message.clone(),
+                    }));
+                }
+                tracing::error!(error = %e.message, "推理调度致命错误");
+                return;
+            }
+        }
+        drain_ctxs(&mut ctxs, metrics, &engine);
+        update_live_metrics(metrics, &engine);
     }
 }
 
@@ -193,9 +293,5 @@ fn update_metrics(metrics: &Arc<Mutex<MetricsSnapshot>>, engine: &Engine, summar
         };
         m.last_cached_prefix_tokens = summary.cached_prefix_tokens;
         m.last_hit_rate = engine.hit_rate();
-        let sm = engine.scheduler_metrics();
-        m.gpu_hit_tokens = sm.gpu_hit_tokens;
-        m.ssd_hit_tokens = sm.ssd_hit_tokens;
-        m.ssd_cache_entries = sm.ssd_entries;
     }
 }

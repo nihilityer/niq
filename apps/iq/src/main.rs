@@ -123,7 +123,7 @@ enum Command {
         #[arg(long, default_value_t = 4)]
         max_batch: usize,
         /// prefill 分块 token 数
-        #[arg(long, default_value_t = 1024)]
+        #[arg(long, default_value_t = 4096)]
         prefill_chunk: usize,
         /// KV 快照目录
         #[arg(long)]

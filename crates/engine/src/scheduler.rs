@@ -274,11 +274,7 @@ impl Scheduler {
         chunk_cfg: usize,
     ) -> Result<(), EngineError> {
         let cap = model.prefill_scratch_cap();
-        let budget = if self.b_decode == 0 {
-            cap
-        } else {
-            chunk_cfg.clamp(128, cap)
-        };
+        let budget = chunk_cfg.clamp(128, cap);
         let mut spent = 0usize;
         let mut passes = 0usize;
         loop {

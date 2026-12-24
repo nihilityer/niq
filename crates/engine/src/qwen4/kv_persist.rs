@@ -368,7 +368,9 @@ impl Qwen4Model {
     }
 
     pub fn recv_restore_chunk(&self) -> Result<Option<(u64, usize, Vec<u8>)>, EngineError> {
-        let store = self.snap_ref()?;
+        let Some(store) = self.snapshots.as_ref() else {
+            return Ok(None);
+        };
         Ok(store.recv_chunk()?.map(|c| (c.restore_id, c.tag, c.data)))
     }
 

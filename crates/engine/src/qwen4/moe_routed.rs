@@ -96,6 +96,7 @@ impl Qwen4Model {
         list.barrier().map_err(EngineError::from)
     }
 
+    #[allow(clippy::too_many_arguments, reason = "MoE 批路由缓冲参数")]
     pub(crate) fn moe_routed_batch(
         &self,
         list: &ZeList,
@@ -106,13 +107,9 @@ impl Qwen4Model {
         self.shared_decode_batch(list, layer, rows)?;
         let descs_dev = self.ecache.descs_dev.addr();
         let lmap = self.ecache.slot_map_addr() + layer * N_EXPERTS * 4;
+
+        list.barrier()?;
         for r in 0..rows {
-            let moe_ids_ptr = self.bs.moe_ids.offset_addr(r * TOP_K * 4);
-            let x_ptr = self.bs.x.offset_addr(r * HIDDEN * 2);
-            let h_ptr = self.bs.moe_h.offset_addr(r * TOP_K * MOE_INTER * 2);
-            let down_ptr = self.bs.down_acc.offset_addr(r * TOP_K * HIDDEN * 4);
-            let rw_ptr = h_rw_layer_ptr + r * TOP_K * 4;
-            list.barrier()?;
             self.kt.launch(
                 list,
                 "niq_moe_gu_int6",
@@ -120,15 +117,17 @@ impl Qwen4Model {
                 &[
                     KArg::Ptr(descs_dev),
                     KArg::Ptr(lmap),
-                    KArg::Ptr(moe_ids_ptr),
-                    KArg::Ptr(x_ptr),
-                    KArg::Ptr(h_ptr),
+                    KArg::Ptr(self.bs.moe_ids.offset_addr(r * TOP_K * 4)),
+                    KArg::Ptr(self.bs.x.offset_addr(r * HIDDEN * 2)),
+                    KArg::Ptr(self.bs.moe_h.offset_addr(r * TOP_K * MOE_INTER * 2)),
                     KArg::I32(to_i32(TOP_K)?),
                     KArg::I32(to_i32(MOE_INTER)?),
                     KArg::I32(to_i32(HIDDEN)?),
                 ],
             )?;
-            list.barrier()?;
+        }
+        list.barrier()?;
+        for r in 0..rows {
             self.kt.launch(
                 list,
                 "niq_moe_down_int6",
@@ -136,24 +135,26 @@ impl Qwen4Model {
                 &[
                     KArg::Ptr(descs_dev),
                     KArg::Ptr(lmap),
-                    KArg::Ptr(moe_ids_ptr),
-                    KArg::Ptr(h_ptr),
-                    KArg::Ptr(down_ptr),
+                    KArg::Ptr(self.bs.moe_ids.offset_addr(r * TOP_K * 4)),
+                    KArg::Ptr(self.bs.moe_h.offset_addr(r * TOP_K * MOE_INTER * 2)),
+                    KArg::Ptr(self.bs.down_acc.offset_addr(r * TOP_K * HIDDEN * 4)),
                     KArg::I32(to_i32(TOP_K)?),
                     KArg::I32(to_i32(HIDDEN)?),
                     KArg::I32(to_i32(MOE_INTER)?),
                 ],
             )?;
-            list.barrier()?;
+        }
+        list.barrier()?;
+        for r in 0..rows {
             self.kt.launch(
                 list,
                 "moe_accum",
                 8,
                 &[
-                    KArg::Ptr(down_ptr),
+                    KArg::Ptr(self.bs.down_acc.offset_addr(r * TOP_K * HIDDEN * 4)),
                     KArg::Ptr(0),
                     KArg::Ptr(0),
-                    KArg::Ptr(rw_ptr),
+                    KArg::Ptr(h_rw_layer_ptr + r * TOP_K * 4),
                     KArg::Ptr(self.bs.sout.offset_addr(r * HIDDEN * 2)),
                     KArg::Ptr(self.bs.sg.offset_addr(r * 2)),
                     KArg::Ptr(self.bs.moe_out.offset_addr(r * HIDDEN * 2)),
@@ -161,8 +162,7 @@ impl Qwen4Model {
                     KArg::I32(to_i32(HIDDEN)?),
                 ],
             )?;
-            list.barrier()?;
         }
-        Ok(())
+        list.barrier().map_err(EngineError::from)
     }
 }
