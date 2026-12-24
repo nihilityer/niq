@@ -698,7 +698,7 @@ dependencies = [
 
 [[package]]
 name = "nihility-iq"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "clap",
@@ -717,7 +717,7 @@ dependencies = [
 
 [[package]]
 name = "nihility-iq-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "bytemuck",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "nihility-iq-kernels"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "nihility-iq-ze",
  "serde",
@@ -744,7 +744,7 @@ dependencies = [
 
 [[package]]
 name = "nihility-iq-ze"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libloading",
  "thiserror",

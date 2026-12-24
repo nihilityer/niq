@@ -5,9 +5,9 @@
 ## 特性
 
 - **原生性能**：INT6 group-64 专家常驻 USM 主机内存（约 25.17 GB）+ BF16 主干常驻显存（16 GB 显卡可跑），DG2 XMX 加速矩阵运算。
-- **并发连续批处理与 KV 复用**：支持 `--max-batch`（默认 4）路并发 decode batching 与分块 prefill 交错；共享分页 KV 池 + GPU 热页/SSD KV+GDN 快照两级前缀复用（`serve` 默认开启 32GB SSD 预算）。A770 实测单流 8k prefill 约 2,683 tok/s、decode 约 27 tok/s，4 路并发聚合 decode 约 49 tok/s。
+- **并发连续批处理与 KV 复用**：`--max-batch`（默认 4）路批解码与分块 prefill 交错；共享分页 KV 池 + GPU 热页 / SSD KV+GDN 快照两级前缀复用（`serve` 默认 32GB SSD 预算）。A770 实测单流 8k prefill 约 2,683 tok/s、decode 约 27 tok/s，4 路并发聚合 decode 约 49 tok/s。
 - **长上下文与确定性**：默认 40k 上下文，32k 非重复文本重复全量 prefill 贪心输出逐字节一致。
-- **多模态与 OpenAI 兼容**：支持单图/多图输入与思考模式，提供兼容 OpenAI 的 HTTP/SSE 接口。
+- **多模态与 OpenAI 兼容**：支持单图/多图输入、图像特征与前缀缓存（按图像内容哈希防串缓存）与思考模式，提供兼容 OpenAI 的 HTTP/SSE 接口（支持 Bearer Token 鉴权）。
 
 ## 仓库结构
 
@@ -50,7 +50,7 @@
 ./target/release/niq model download --source hf-mirror
 ```
 
-模型同时镜像在 [HuggingFace](https://huggingface.co/nihilityer/Qwen4-35B-A3B-int6) 与 [ModelScope](https://www.modelscope.cn/models/nihilityers/Qwen4-35B-A3B-int6)。`niq model download` 在较新的源码构建中提供；若使用已发布的 `v0.1.0` 预编译包，可改用 `hf download nihilityer/Qwen4-35B-A3B-int6 --local-dir models/qwen4-35b-a3b` 或 ModelScope 官方 CLI 下载。镜像站自定义、代理环境变量、断点续传与自行转换脚本详见 [docs/model-format.md](docs/model-format.md)。
+模型同时镜像在 [HuggingFace](https://huggingface.co/nihilityer/Qwen4-35B-A3B-int6) 与 [ModelScope](https://www.modelscope.cn/models/nihilityers/Qwen4-35B-A3B-int6)。镜像站自定义、代理环境变量、断点续传与自行转换脚本详见 [docs/model-format.md](docs/model-format.md)。
 
 ### 4. 运行
 
@@ -66,9 +66,9 @@ $NIQ chat --no-think --greedy -p "你好，请介绍一下你自己" -n 128
 # 图像对话（--image 可传多张）
 $NIQ chat --image photo.png --greedy -p "图中写了什么？" -n 256
 
-# 启动 OpenAI 兼容 HTTP 服务（默认 127.0.0.1:8091，支持并发批处理）
+# 启动 OpenAI 兼容 HTTP 服务（默认 127.0.0.1:8091）
 $NIQ serve --port 8091 --model-id qwen4-35b-a3b
-# 可选：--max-batch 4 --prefill-chunk 4096 --kv-cache-gb 32（设 0 关闭 SSD KV 快照）
+# 可选：--max-batch 4 --prefill-chunk 4096 --kv-cache-gb 32 --api-key <TOKEN>（--kv-cache-gb 0 关闭 SSD KV 快照）
 
 # 并发批吞吐基准（--batch 1..4）
 $NIQ bench --pp 4096 --tg 256 --batch 4

@@ -23,9 +23,9 @@ python3 tools/ze_kernels/pack_kernels.py
 
 `pack_kernels.py` 会将打包后的内核写入 `crates/kernels/assets/qwen4/` 并生成 `manifest.json`，下次 `cargo build` 会自动内嵌。
 
-- 当前内嵌 57 个 DG2 内核。分页 QSA 内核位于构建期头文件 `tools/ze_kernels/niq_paged_kernels.hpp`（普通 SYCL：逻辑/物理块映射与分页池块搬运 `NiqKvPageXfer`）与 `tools/ze_kernels/niq_paged_esimd.hpp`（非模板 ESIMD：分页压缩 K 打分 `NiqQsaScoreHistPaged` 与分页 prefill SDPA `NiqSdpaPreQsaPaged`）。`niq_qsa_pre_prep` 与 `niq_qsa_idx_pre` 同时服务分页 prefill 和批内逐行 decode（通过 `ctrl` 指针读取逻辑位置并查 `ptable` 页表）。
-- 在自有开发机上重导出时设置对应实际路径即可，例如 `ONEAPI_ROOT=/path/to/oneapi-root`（含 `opt/intel/oneapi/compiler/latest` 与 `l0dev`）、`AUREX_DIR=/path/to/Aurex`、`AUREX_BUILD=/path/to/aurex-aot`，并令 `WORK=$PWD/target/ze_kernels`（`target/` 已被 git 忽略）。
-- `pack_kernels.py` 会通过 `zeKernelGetProperties` 断言每个内核的 L0 参数个数与 `args` 数组长度一致；若 SYCL/ESIMD 内核某个结构体字段未在内核体中引用被 IGC 死参数消除，需删除该未用字段或在使用处引用，保持 ABI 与打包清单一致。
+- 内嵌 57 个 DG2 内核。分页 QSA 内核源码在 `tools/ze_kernels/niq_paged_kernels.hpp`（SYCL：分页块搬运 `NiqKvPageXfer` 等）与 `tools/ze_kernels/niq_paged_esimd.hpp`（ESIMD：分页压缩 K 打分与分页 prefill SDPA）。`niq_qsa_pre_prep` 与 `niq_qsa_idx_pre` 同时服务 prefill 与逐行 decode（读取 `ctrl` 逻辑位置并查 `ptable` 页表）。
+- 重导出路径要求：`ONEAPI_ROOT` 含 `opt/intel/oneapi/compiler/latest` 与 `l0dev`，`AUREX_BUILD` 指向含 `libaurex.a`（dg2 AOT）的构建目录；`WORK` 建议设为 `target/ze_kernels`（已 git 忽略）。
+- `pack_kernels.py` 通过 `zeKernelGetProperties` 校验每个内核的 L0 参数个数与 `args` 长度一致；若某结构体字段未在内核体引用而被 IGC 死参数消除，需删除该字段或在核函数中引用，保持 ABI 与清单一致。
 
 ## 提交前检查
 
