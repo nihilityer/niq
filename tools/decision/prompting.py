@@ -179,5 +179,26 @@ def fit_temperatures_py(by_type_logits, by_type_gold, lo=0.05, hi=20.0):
     return temps, stats
 
 
+def parse_cache_dirs(raw):
+    """解析缓存目录参数：支持 list/单字符串、重复 --cache 或逗号分隔（兼容路径本身含逗号）。"""
+    items = raw if isinstance(raw, (list, tuple)) else [raw]
+    out = []
+    for it in items:
+        if it is None:
+            continue
+        s0 = str(it).strip()
+        if not s0:
+            continue
+        p = Path(s0)
+        if p.is_dir() or "," not in s0:
+            out.append(p)
+        else:
+            for part in s0.split(","):
+                part = part.strip()
+                if part:
+                    out.append(Path(part))
+    return out
+
+
 def h16_str(s: str) -> str:
     return hashlib.sha1(s.encode("utf-8")).hexdigest()[:16]

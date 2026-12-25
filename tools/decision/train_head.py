@@ -284,7 +284,7 @@ def main():
     if args.cache_root:
         sets = load_server_cache(Path(args.cache_root), pack_mod)
     else:
-        sets = load_niq_cache(Path(args.niq_cache), rec_by_id, pack_mod)
+        sets = load_niq_cache(args.niq_cache, rec_by_id, pack_mod)
 
     tm = load_teacher_map(Path(args.teacher_jsonl)) if args.teacher_jsonl else None
     train_ds = sets["train"]

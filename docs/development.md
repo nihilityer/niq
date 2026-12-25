@@ -147,7 +147,7 @@ niq decision -m models/qwen4-35b-a3b --pack models/systemone_multimodal_v1 \
 ```bash
 FP=$(cat "<NAS>/reports/model_fingerprint.txt")  # 模型指纹也可由 niq decision --check-head 输出获得
 PYTHONPATH=~/.cache/niq-offline-pylib python3 tools/decision/train_head_numpy.py \
-  --cache "<NAS>/int6_hidden/v1_canonical_train,<NAS>/int6_hidden/v1_canonical_eval" \
+  --cache "<NAS>/int6_hidden/v1_canonical_train" --cache "<NAS>/int6_hidden/v1_canonical_eval" \
   --pack models/systemone_multimodal_v1 \
   --model-fingerprint "$FP" \
   --out-head "<NAS>/heads/systemone-general" \
@@ -162,7 +162,7 @@ PYTHONPATH=~/.cache/niq-offline-pylib python3 tools/decision/train_head_numpy.py
 - 若还跑了公开扩容数据集的 hidden（例如 `<NAS>/int6_hidden/expanded_ext_train`），训练时用扩容 pack 作为 `--pack` 并把三个缓存目录逗号分隔一起传入（脚本按 `sample_id` 自动合并去重、按记录 `split` 分组）：
   ```bash
   PYTHONPATH=~/.cache/niq-offline-pylib python3 tools/decision/train_head_numpy.py \
-    --cache "<NAS>/int6_hidden/v1_canonical_train,<NAS>/int6_hidden/v1_canonical_eval,<NAS>/int6_hidden/expanded_ext_train" \
+    --cache "<NAS>/int6_hidden/v1_canonical_train" --cache "<NAS>/int6_hidden/v1_canonical_eval" --cache "<NAS>/int6_hidden/expanded_ext_train" \
     --pack models/systemone_expanded \
     --model-fingerprint "$FP" \
     --out-head "<NAS>/heads/systemone-general" \
@@ -182,11 +182,11 @@ niq decision --split val,calibration,test --max-batch 4 \
   --dump-hidden /tmp/niq_h_eval --kv-cache-gb 0
 
 # 2. 测 BF16 头纯迁移到 INT6 hidden 的表现（有 torch 的环境运行）
-python3 tools/decision/train_head.py --niq-cache /tmp/niq_h_train,/tmp/niq_h_eval \
+python3 tools/decision/train_head.py --niq-cache "/tmp/niq_h_train,/tmp/niq_h_eval" \
   --pack models/systemone_multimodal_v1 --eval-only-head models/decision-heads/bf16-general
 
 # 3. 在 INT6 train hidden 上重训 64 槽线性头并重新拟合温度（--niq-cache 支持逗号分隔多目录）
-python3 tools/decision/train_head.py --niq-cache /tmp/niq_h_train,/tmp/niq_h_eval \
+python3 tools/decision/train_head.py --niq-cache "/tmp/niq_h_train,/tmp/niq_h_eval" \
   --pack models/systemone_multimodal_v1 \
   --model-fingerprint <niq模型指纹，由 niq decision --check-head 输出> \
   --out-head models/decision-heads/systemone-general \

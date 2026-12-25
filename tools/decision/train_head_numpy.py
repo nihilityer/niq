@@ -261,7 +261,7 @@ def export_head(out_dir: Path, W, b, temps, num_slots, model_fp, base_model):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cache", required=True, help="niq dump-hidden 分片目录（逗号分隔多个目录）")
+    ap.add_argument("--cache", action="append", required=True, help="niq dump-hidden 分片目录（可重复传入多个 --cache）")
     ap.add_argument("--pack", required=True, help="数据集 pack 目录")
     ap.add_argument("--teacher-jsonl", default=None)
     ap.add_argument("--out-head", default=None, help="导出头的目录（如 NAS 上 heads/<头名>）")
@@ -284,12 +284,14 @@ def main():
 
     pack_mod = prompting.load_pack_module(args.pack)
     rec_by_id = load_pack_records(args.pack)
-    cache_dirs = [x.strip() for x in args.cache.split(",") if x.strip()]
+    cache_dirs = prompting.parse_cache_dirs(args.cache)
     sets = load_niq_shards(cache_dirs, rec_by_id, pack_mod)
     tm = load_teacher_map(Path(args.teacher_jsonl)) if args.teacher_jsonl else None
     attach_soft_targets(sets["train"], rec_by_id, tm, pack_mod, args.num_slots)
 
     train_ds = sets["train"]
+    if len(train_ds) == 0 and not args.eval_only_head:
+        raise SystemExit("没有加载到 train 分片特征，请检查 --cache 目录路径")
     val_ds = sets["val"] if len(sets["val"]) > 0 else sets["calibration"]
     cal_ds = sets["calibration"] if len(sets["calibration"]) > 0 else val_ds
     print(

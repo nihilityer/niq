@@ -157,8 +157,8 @@ def load_niq_cache(niq_dir: Path, rec_by_id: dict, pack_mod):
     """读取 niq decision --dump-hidden 产物，按原记录 split 分组。"""
     out = {k: SplitData() for k in ("train", "val", "calibration", "test")}
     jps = []
-    for part in str(niq_dir).split(","):
-        d = Path(part.strip())
+    for part in prompting.parse_cache_dirs(niq_dir):
+        d = Path(part)
         found = sorted(d.glob("shard_*.json"))
         if not found:
             raise FileNotFoundError(f"目录中没有 shard_*.json: {d}")
