@@ -142,7 +142,10 @@ def load_server_cache(cache_root: Path, pack_mod):
             if len(rows) != h.shape[0]:
                 raise RuntimeError(f"分片行数与 JSON 不符: {jp}")
             buckets = {}
+            finite_rows = torch.isfinite(h).all(dim=1).tolist()
             for i, r in enumerate(rows):
+                if not finite_rows[i]:
+                    continue
                 key = "train" if pd.name != "canonical" else r["split"]
                 if key in out:
                     buckets.setdefault(key, []).append(i)
@@ -171,8 +174,11 @@ def load_niq_cache(niq_dir: Path, rec_by_id: dict, pack_mod):
         if len(raw) != len(ids) * dim * 4:
             raise RuntimeError(f"hidden 二进制大小不符: {jp}")
         h = torch.frombuffer(bytearray(raw), dtype=torch.float32).view(len(ids), dim)
+        finite_ok = torch.isfinite(h).all(dim=1).tolist()
         buckets = {}
         for i, sid in enumerate(ids):
+            if not finite_ok[i]:
+                continue
             r = rec_by_id.get(sid)
             if r is None:
                 raise KeyError(f"niq hidden 样本 {sid} 不在 pack 中")

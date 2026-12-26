@@ -153,6 +153,7 @@ def load_niq_shards(cache_dirs, rec_by_id, pack_mod):
     out = {k: NpSplit() for k in ("train", "val", "calibration", "test")}
     seen_ids = set()
     total_shards = 0
+    dropped_nonfinite = []
     for d in cache_dirs:
         d = Path(str(d).strip())
         for jp in sorted(d.glob("shard_*.json")):
@@ -160,17 +161,18 @@ def load_niq_shards(cache_dirs, rec_by_id, pack_mod):
             if not bp.is_file():
                 continue
             meta = json.loads(jp.read_text(encoding="utf-8"))
-            ids = [s for s in meta["sample_ids"] if s not in seen_ids]
-            if not ids:
-                continue
-            dim = int(meta["dim"])
             raw = bp.read_bytes()
+            dim = int(meta["dim"])
             if len(raw) != len(meta["sample_ids"]) * dim * 4:
                 raise ValueError(f"hidden 二进制字节数不符: {bp}")
-            X = np.frombuffer(raw, dtype="<f4").reshape(len(meta["sample_ids"]), dim)
+            X_all = np.frombuffer(raw, dtype="<f4").reshape(len(meta["sample_ids"]), dim)
             buckets = {}
             for row_i, sid in enumerate(meta["sample_ids"]):
                 if sid in seen_ids or sid not in rec_by_id:
+                    continue
+                if not bool(np.isfinite(X_all[row_i]).all()):
+                    dropped_nonfinite.append(sid)
+                    seen_ids.add(sid)
                     continue
                 r = rec_by_id[sid]
                 sp = r["split"]
@@ -182,9 +184,14 @@ def load_niq_shards(cache_dirs, rec_by_id, pack_mod):
                 idxs = [p[0] for p in pairs]
                 recs_sub = [rec_by_id[p[1]] for p in pairs]
                 metas = [metas_from_record(r, pack_mod) for r in recs_sub]
-                out[sp].add_chunk(X[idxs], metas)
+                out[sp].add_chunk(X_all[idxs], metas)
             total_shards += 1
-    out["_meta"] = {"loaded_shards": total_shards, "unique_samples": len(seen_ids)}
+    out["_meta"] = {
+        "loaded_shards": total_shards,
+        "unique_samples": len(seen_ids),
+        "dropped_nonfinite_count": len(dropped_nonfinite),
+        "dropped_nonfinite_sample_ids": dropped_nonfinite,
+    }
     return out
 
 

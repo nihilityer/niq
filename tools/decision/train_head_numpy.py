@@ -297,7 +297,8 @@ def main():
     print(
         f"[np_train] 加载分片 {sets['_meta']['loaded_shards']}，样本 train={len(train_ds)} "
         f"val={len(sets['val'])} cal={len(sets['calibration'])} test={len(sets['test'])} "
-        f"teacher_rows={int(train_ds.has_teacher.sum()) if train_ds.has_teacher is not None else 0}",
+        f"teacher_rows={int(train_ds.has_teacher.sum()) if train_ds.has_teacher is not None else 0} "
+        f"dropped_nonfinite={sets['_meta'].get('dropped_nonfinite_count', 0)}",
         flush=True,
     )
 
