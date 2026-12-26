@@ -6,14 +6,12 @@ use crate::tokenizer::Tokenizer;
 
 use super::Scheduler;
 use super::job::JobPhase;
-use crate::decision::DecisionHead;
 
 impl Scheduler {
     pub(super) fn progress_restores(
         &mut self,
         model: &mut Qwen4Model,
         tok: &Tokenizer,
-        heads: &[DecisionHead],
     ) -> Result<(), EngineError> {
         while let Some((rid, tag, data)) = model.recv_restore_chunk()? {
             let target = self
@@ -57,7 +55,7 @@ impl Scheduler {
             self.ssd_hit_tokens += total_toks.saturating_sub(gpu_toks);
             self.jobs[idx].cached_prefix = tlen;
             if model.slot_pos(slot) >= self.jobs[idx].prompt.len() {
-                self.finish_prompt_done(model, tok, idx, heads)?;
+                self.finish_prompt_done(model, tok, idx)?;
             } else {
                 self.jobs[idx].phase = JobPhase::Prefill;
             }

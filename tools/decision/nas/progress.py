@@ -24,7 +24,8 @@ STAGES = [
 SHARD_SIZE = 128
 TOTAL_TARGET = sum(s[3] for s in STAGES)
 
-DEFAULT_NAS = os.environ.get("NIQ_NAS_DIR", "")
+_SELF_DIR = Path(__file__).resolve().parent
+DEFAULT_NAS = os.environ.get("NIQ_NAS_DIR") or (str(_SELF_DIR.parent) if _SELF_DIR.name == "control" else "")
 
 
 def pid_alive_with(pid, needle):

@@ -1,15 +1,16 @@
 //! 推理工作线程与指标维护（连续批调度泵）。
 
+mod dec_submit;
+
+use dec_submit::{submit_decision, submit_generate};
+
+use super::job_types::{DecisionFail, DecisionHttpResult, ReloadedHead, WorkerJob};
 use super::stream::DeltaMsg;
 use super::{AppState, HeadSlotInfo, ServeOptions, epoch_secs};
-use nihility_iq_engine::chat::{Message, TemplateOptions};
-use nihility_iq_engine::decision::{DecisionAnswer, DecisionHead, DecisionJobSpec};
-use nihility_iq_engine::engine::{
-    Engine, EngineConfig, EngineEvent, EngineJobSpec, GenSummary, JobKind,
-};
+use nihility_iq_engine::decision::{DecisionAnswer, DecisionHead};
+use nihility_iq_engine::engine::{Engine, EngineConfig, EngineEvent, GenSummary};
 use nihility_iq_engine::sampler::SampleParams;
 use nihility_iq_engine::tokenizer::Tokenizer;
-use nihility_iq_engine::vision::{ImageInput, MultimodalRequest};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,59 +20,7 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
-pub struct MmJobData {
-    pub messages: Vec<Message>,
-    pub opts: TemplateOptions,
-    pub images: Vec<ImageInput>,
-}
-
-pub struct GenerateJob {
-    pub prompt_ids: Vec<u32>,
-    pub mm: Option<MmJobData>,
-    pub sample: SampleParams,
-    pub max_new: usize,
-    pub stop: Vec<String>,
-    pub cancel: Arc<AtomicBool>,
-    pub out: UnboundedSender<DeltaMsg>,
-}
-
-#[derive(Debug)]
-pub struct DecisionHttpResult {
-    /// 决策答案
-    pub answer: DecisionAnswer,
-    /// 输入 token 数
-    pub input_tokens: usize,
-    /// 缓存命中 token 数
-    pub cached_prefix_tokens: usize,
-    /// 预填充毫秒
-    pub prefill_ms: f64,
-}
-
-#[derive(Debug, Clone)]
-pub struct DecisionFail {
-    /// 是否参数错误
-    pub bad_request: bool,
-    /// 错误说明
-    pub message: String,
-}
-
-pub struct DecisionHttpJob {
-    /// prompt 文本
-    pub prompt_text: String,
-    /// 输入图像
-    pub images: Arc<Vec<ImageInput>>,
-    /// 决策参数
-    pub spec: DecisionJobSpec,
-    /// 取消标志
-    pub cancel: Arc<AtomicBool>,
-    /// 结果回传
-    pub reply: oneshot::Sender<Result<DecisionHttpResult, DecisionFail>>,
-}
-
-pub enum WorkerJob {
-    Generate(GenerateJob),
-    SystemOne(DecisionHttpJob),
-}
+use super::flywheel_log::FlywheelLogger;
 
 /// 服务指标快照。
 #[derive(Debug, Clone, Default, Serialize)]
@@ -106,14 +55,24 @@ pub struct MetricsSnapshot {
     pub ssd_hit_tokens: u64,
     /// SSD 快照条目数
     pub ssd_cache_entries: usize,
+    /// 飞轮累计写出条数
+    pub flywheel_written_total: u64,
+    /// 飞轮写入错误累计
+    pub flywheel_log_errors: u64,
+    /// 飞轮队列丢弃累计
+    pub flywheel_log_dropped: u64,
+}
+
+struct DecSink {
+    reply: Option<oneshot::Sender<Result<DecisionHttpResult, DecisionFail>>>,
+    answer: Option<DecisionAnswer>,
+    hidden: Option<Vec<f32>>,
+    log_ctx: Option<super::flywheel_log::PendingLog>,
 }
 
 enum JobSink {
     Gen(UnboundedSender<DeltaMsg>),
-    Dec {
-        reply: Option<oneshot::Sender<Result<DecisionHttpResult, DecisionFail>>>,
-        answer: Option<DecisionAnswer>,
-    },
+    Dec(Box<DecSink>),
 }
 
 struct JobCtx {
@@ -127,6 +86,9 @@ pub fn spawn_worker(
     opts: &ServeOptions,
     heads: Vec<DecisionHead>,
     head_map: BTreeMap<String, HeadSlotInfo>,
+    flywheel: Option<FlywheelLogger>,
+    flywheel_enabled: bool,
+    model_fp: String,
 ) -> Result<Arc<AppState>, String> {
     let tok = Arc::new(Tokenizer::from_hf_dir(&opts.model_path).map_err(|e| e.message)?);
 
@@ -150,13 +112,16 @@ pub fn spawn_worker(
 
     std::thread::Builder::new()
         .name("niq-engine".to_owned())
-        .spawn(move || run_engine_worker(&engine_cfg, &rx, &ready_c, &metrics_c, heads))
+        .spawn(move || run_engine_worker(&engine_cfg, &rx, &ready_c, &metrics_c, heads, &flywheel))
         .map_err(|e| format!("启动推理线程失败: {e}"))?;
 
     Ok(Arc::new(AppState {
+        decision_head_dir: opts.decision_head_dir.clone(),
+        flywheel_enabled,
+        model_fp,
         ready,
         jobs: Arc::new(Mutex::new(tx)),
-        heads: head_map,
+        heads: std::sync::RwLock::new(head_map),
         metrics,
         tokenizer: tok,
         max_ctx: opts.max_ctx,
@@ -168,115 +133,11 @@ pub fn spawn_worker(
     }))
 }
 
-fn submit_generate(engine: &mut Engine, job: GenerateJob, ctxs: &mut Vec<JobCtx>) {
-    let GenerateJob {
-        prompt_ids,
-        mm,
-        sample,
-        max_new,
-        stop,
-        cancel,
-        out,
-    } = job;
-    let (prompt_ids, mm_data) = match mm {
-        Some(mm) => {
-            let req = MultimodalRequest {
-                messages: &mm.messages,
-                opts: &mm.opts,
-                images: &mm.images,
-            };
-            match engine.prepare_multimodal_job(req) {
-                Ok(pair) => pair,
-                Err(e) => {
-                    drop(out.send(DeltaMsg::Failed { message: e.message }));
-                    return;
-                }
-            }
-        }
-        None => (prompt_ids, None),
-    };
-    let (tx, rx) = mpsc::channel::<EngineEvent>();
-    let spec = EngineJobSpec {
-        kind: JobKind::Generate,
-        prompt_ids,
-        mm: mm_data,
-        sample,
-        max_new,
-        stop,
-        cancel: Arc::clone(&cancel),
-        out: tx,
-    };
-    match engine.enqueue_job(spec) {
-        Ok(_) => ctxs.push(JobCtx {
-            sink: JobSink::Gen(out),
-            rx,
-            cancel,
-            done: false,
-        }),
-        Err(e) => {
-            drop(out.send(DeltaMsg::Failed { message: e.message }));
-        }
-    }
-}
-
-fn submit_decision(
-    engine: &mut Engine,
-    job: DecisionHttpJob,
-    sample: SampleParams,
-    ctxs: &mut Vec<JobCtx>,
-) {
-    let DecisionHttpJob {
-        prompt_text,
-        images,
-        spec: dspec,
-        cancel,
-        reply,
-    } = job;
-    let (prompt_ids, mm_data) = match engine.prepare_raw_mm(&prompt_text, &images) {
-        Ok(pair) => pair,
-        Err(e) => {
-            drop(reply.send(Err(DecisionFail {
-                bad_request: true,
-                message: e.message,
-            })));
-            return;
-        }
-    };
-    let (tx, rx) = mpsc::channel::<EngineEvent>();
-    let spec = EngineJobSpec {
-        kind: JobKind::Decision(dspec),
-        prompt_ids,
-        mm: mm_data,
-        sample,
-        max_new: 1,
-        stop: Vec::new(),
-        cancel: Arc::clone(&cancel),
-        out: tx,
-    };
-    match engine.enqueue_job(spec) {
-        Ok(_) => ctxs.push(JobCtx {
-            sink: JobSink::Dec {
-                reply: Some(reply),
-                answer: None,
-            },
-            rx,
-            cancel,
-            done: false,
-        }),
-        Err(e) => {
-            drop(reply.send(Err(DecisionFail {
-                bad_request: true,
-                message: e.message,
-            })));
-        }
-    }
-}
-
 fn send_job_failure(sink: &mut JobSink, msg: String) {
     match sink {
         JobSink::Gen(out) => drop(out.send(DeltaMsg::Failed { message: msg })),
-        JobSink::Dec { reply, .. } => {
-            if let Some(r) = reply.take() {
+        JobSink::Dec(d) => {
+            if let Some(r) = d.reply.take() {
                 drop(r.send(Err(DecisionFail {
                     bad_request: false,
                     message: msg,
@@ -291,10 +152,23 @@ fn handle_done(
     metrics: &Arc<Mutex<MetricsSnapshot>>,
     engine: &Engine,
     summary: GenSummary,
+    flywheel: &Option<FlywheelLogger>,
 ) {
     match &mut ctx.sink {
         JobSink::Gen(out) => drop(out.send(DeltaMsg::Done { summary })),
-        JobSink::Dec { reply, answer } => {
+        JobSink::Dec(d) => {
+            let reply = &mut d.reply;
+            let answer = &mut d.answer;
+            let hidden = &mut d.hidden;
+            let log_ctx = &mut d.log_ctx;
+            if let (Some(logger), Some(lctx), Some(ans), Some(h)) = (
+                flywheel.as_ref(),
+                log_ctx.take(),
+                answer.as_ref(),
+                hidden.take(),
+            ) {
+                logger.submit(lctx, ans.clone(), h);
+            }
             if let Some(r) = reply.take() {
                 let res = match answer.take() {
                     Some(a) => Ok(DecisionHttpResult {
@@ -316,10 +190,15 @@ fn handle_done(
     ctx.done = true;
 }
 
-fn drain_ctxs(ctxs: &mut Vec<JobCtx>, metrics: &Arc<Mutex<MetricsSnapshot>>, engine: &Engine) {
+fn drain_ctxs(
+    ctxs: &mut Vec<JobCtx>,
+    metrics: &Arc<Mutex<MetricsSnapshot>>,
+    engine: &Engine,
+    flywheel: &Option<FlywheelLogger>,
+) {
     for ctx in ctxs.iter_mut() {
-        if let JobSink::Dec { reply, .. } = &ctx.sink
-            && reply.as_ref().is_some_and(oneshot::Sender::is_closed)
+        if let JobSink::Dec(d) = &ctx.sink
+            && d.reply.as_ref().is_some_and(oneshot::Sender::is_closed)
         {
             ctx.cancel.store(true, Ordering::Relaxed);
         }
@@ -335,12 +214,13 @@ fn drain_ctxs(ctxs: &mut Vec<JobCtx>, metrics: &Arc<Mutex<MetricsSnapshot>>, eng
                     }
                 }
                 Ok(EngineEvent::Decision { output }) => {
-                    if let JobSink::Dec { answer, .. } = &mut ctx.sink {
-                        *answer = output.answer;
+                    if let JobSink::Dec(d) = &mut ctx.sink {
+                        d.answer = output.answer;
+                        d.hidden = output.hidden;
                     }
                 }
                 Ok(EngineEvent::Done { summary }) => {
-                    handle_done(ctx, metrics, engine, summary);
+                    handle_done(ctx, metrics, engine, summary, flywheel);
                     break;
                 }
                 Ok(EngineEvent::Failed { message }) => {
@@ -350,7 +230,7 @@ fn drain_ctxs(ctxs: &mut Vec<JobCtx>, metrics: &Arc<Mutex<MetricsSnapshot>>, eng
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    if matches!(ctx.sink, JobSink::Dec { .. }) {
+                    if matches!(ctx.sink, JobSink::Dec(_)) {
                         send_job_failure(&mut ctx.sink, "推理任务提前结束".to_owned());
                     }
                     ctx.done = true;
@@ -362,7 +242,11 @@ fn drain_ctxs(ctxs: &mut Vec<JobCtx>, metrics: &Arc<Mutex<MetricsSnapshot>>, eng
     ctxs.retain(|c| !c.done);
 }
 
-fn update_live_metrics(metrics: &Arc<Mutex<MetricsSnapshot>>, engine: &Engine) {
+fn update_live_metrics(
+    metrics: &Arc<Mutex<MetricsSnapshot>>,
+    engine: &Engine,
+    flywheel: &Option<FlywheelLogger>,
+) {
     let sm = engine.scheduler_metrics();
     if let Ok(mut m) = metrics.lock() {
         m.active_requests = sm.active_jobs;
@@ -370,6 +254,39 @@ fn update_live_metrics(metrics: &Arc<Mutex<MetricsSnapshot>>, engine: &Engine) {
         m.gpu_hit_tokens = sm.gpu_hit_tokens;
         m.ssd_hit_tokens = sm.ssd_hit_tokens;
         m.ssd_cache_entries = sm.ssd_entries;
+        if let Some(l) = flywheel {
+            let (w, d, e) = l.stats();
+            m.flywheel_written_total = w;
+            m.flywheel_log_dropped = d;
+            m.flywheel_log_errors = e;
+        }
+    }
+}
+
+fn dispatch_incoming(
+    engine: &mut Engine,
+    job: WorkerJob,
+    default_sample: SampleParams,
+    ctxs: &mut Vec<JobCtx>,
+) {
+    match job {
+        WorkerJob::Generate(j) => submit_generate(engine, j, ctxs),
+        WorkerJob::SystemOne(j) => submit_decision(engine, j, default_sample, ctxs),
+        WorkerJob::ReloadHeads(m) => {
+            let res = engine
+                .reload_decision_heads(&m.dir)
+                .map(|v| {
+                    v.into_iter()
+                        .map(|(name, head_idx, num_slots)| ReloadedHead {
+                            name,
+                            head_idx,
+                            num_slots,
+                        })
+                        .collect()
+                })
+                .map_err(|e| e.message);
+            drop(m.reply.send(res));
+        }
     }
 }
 
@@ -379,6 +296,7 @@ fn run_engine_worker(
     ready: &AtomicBool,
     metrics: &Arc<Mutex<MetricsSnapshot>>,
     heads: Vec<DecisionHead>,
+    flywheel: &Option<FlywheelLogger>,
 ) {
     let mut engine = match Engine::load(cfg) {
         Ok(e) => e,
@@ -399,12 +317,7 @@ fn run_engine_worker(
     loop {
         loop {
             match rx.try_recv() {
-                Ok(job) => match job {
-                    WorkerJob::Generate(j) => submit_generate(&mut engine, j, &mut ctxs),
-                    WorkerJob::SystemOne(j) => {
-                        submit_decision(&mut engine, j, cfg.sample, &mut ctxs);
-                    }
-                },
+                Ok(job) => dispatch_incoming(&mut engine, job, cfg.sample, &mut ctxs),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     incoming_closed = true;
@@ -418,12 +331,7 @@ fn run_engine_worker(
                 break;
             }
             match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(job) => match job {
-                    WorkerJob::Generate(j) => submit_generate(&mut engine, j, &mut ctxs),
-                    WorkerJob::SystemOne(j) => {
-                        submit_decision(&mut engine, j, cfg.sample, &mut ctxs);
-                    }
-                },
+                Ok(job) => dispatch_incoming(&mut engine, job, cfg.sample, &mut ctxs),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -443,8 +351,8 @@ fn run_engine_worker(
                 return;
             }
         }
-        drain_ctxs(&mut ctxs, metrics, &engine);
-        update_live_metrics(metrics, &engine);
+        drain_ctxs(&mut ctxs, metrics, &engine, flywheel);
+        update_live_metrics(metrics, &engine, flywheel);
     }
 }
 

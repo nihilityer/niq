@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 
+use crate::decision::DecisionHead;
 use crate::engine::{EngineEvent, FinishReason, JobKind, OwnedMmData};
 use crate::qwen4::RestorePlan;
 use crate::sampler::{SampleParams, Sampler};
@@ -162,6 +163,9 @@ impl RowOutputState {
 pub struct Job {
     pub id: u64,
     pub kind: JobKind,
+    pub decision_head: Option<Arc<DecisionHead>>,
+    pub prefix_ckpt_len: usize,
+    pub prefix_ckpt_saved: bool,
     pub prompt: Vec<u32>,
     pub is_multimodal: bool,
     pub mm: Option<OwnedMmData>,

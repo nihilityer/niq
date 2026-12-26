@@ -18,6 +18,8 @@ pub struct RestoreItem {
     pub kind: KvTensorKind,
     pub start_unit: usize,
     pub count_units: usize,
+    /// 单头序号
+    pub kv_head: Option<usize>,
 }
 
 pub struct RestorePlan {
@@ -108,61 +110,73 @@ impl Qwen4Model {
             }
         }
 
-        let mut items = Vec::new();
+        let head_bytes = QSA_HEAD_DIM * 2;
+        let mut pending: Vec<(RestoreItem, usize, usize)> = Vec::new();
+        let mut push_item = |it: RestoreItem, off: usize, bytes: usize| {
+            pending.push((it, off, bytes));
+        };
         for qi in 0..self.kv_pool.n_qsa {
             for &(u0, u1) in &intervals {
-                let cu = u1 - u0;
-                items.push(RestoreItem {
-                    qi,
-                    kind: KvTensorKind::K,
-                    start_unit: u0,
-                    count_units: cu,
-                });
-                items.push(RestoreItem {
-                    qi,
-                    kind: KvTensorKind::V,
-                    start_unit: u0,
-                    count_units: cu,
-                });
-                items.push(RestoreItem {
-                    qi,
-                    kind: KvTensorKind::Ik,
-                    start_unit: u0,
-                    count_units: cu,
-                });
-                let b0 = u0 / BLOCK_SIZE;
-                let b1 = u1.min(l - l % BLOCK_SIZE) / BLOCK_SIZE;
-                if b1 > b0 {
-                    items.push(RestoreItem {
-                        qi,
-                        kind: KvTensorKind::Ck,
-                        start_unit: b0,
-                        count_units: b1 - b0,
-                    });
+                let mut s = u0;
+                while s < u1 {
+                    let c0 = (s / KV_XFER_TOKENS) * KV_XFER_TOKENS;
+                    let fc_len = (c0 + KV_XFER_TOKENS).min(l) - c0;
+                    let e = (c0 + KV_XFER_TOKENS).min(u1);
+                    let cu = e - s;
+                    for (part, kind) in [(0usize, KvTensorKind::K), (1, KvTensorKind::V)] {
+                        for h in 0..QSA_KV_HEADS {
+                            let off = layout.part_off(qi, part)
+                                + c0 * K_BPT
+                                + h * (fc_len * head_bytes)
+                                + (s - c0) * head_bytes;
+                            push_item(
+                                RestoreItem {
+                                    qi,
+                                    kind,
+                                    start_unit: s,
+                                    count_units: cu,
+                                    kv_head: Some(h),
+                                },
+                                off,
+                                cu * head_bytes,
+                            );
+                        }
+                    }
+                    push_item(
+                        RestoreItem {
+                            qi,
+                            kind: KvTensorKind::Ik,
+                            start_unit: s,
+                            count_units: cu,
+                            kv_head: None,
+                        },
+                        layout.part_off(qi, 2) + s * IK_BPT,
+                        cu * IK_BPT,
+                    );
+                    let b0 = s / BLOCK_SIZE;
+                    let b1 = e.min(l - l % BLOCK_SIZE) / BLOCK_SIZE;
+                    if b1 > b0 {
+                        push_item(
+                            RestoreItem {
+                                qi,
+                                kind: KvTensorKind::Ck,
+                                start_unit: b0,
+                                count_units: b1 - b0,
+                                kv_head: None,
+                            },
+                            layout.part_off(qi, 3) + b0 * CK_BPB,
+                            (b1 - b0) * CK_BPB,
+                        );
+                    }
+                    s = e;
                 }
             }
         }
 
-        let mut ranges = Vec::with_capacity(items.len());
-        for (tag, it) in items.iter().enumerate() {
-            let (off, bytes) = match it.kind {
-                KvTensorKind::K => (
-                    layout.part_off(it.qi, 0) + it.start_unit * K_BPT,
-                    it.count_units * K_BPT,
-                ),
-                KvTensorKind::V => (
-                    layout.part_off(it.qi, 1) + it.start_unit * K_BPT,
-                    it.count_units * K_BPT,
-                ),
-                KvTensorKind::Ik => (
-                    layout.part_off(it.qi, 2) + it.start_unit * IK_BPT,
-                    it.count_units * IK_BPT,
-                ),
-                KvTensorKind::Ck => (
-                    layout.part_off(it.qi, 3) + it.start_unit * CK_BPB,
-                    it.count_units * CK_BPB,
-                ),
-            };
+        let mut items = Vec::with_capacity(pending.len());
+        let mut ranges = Vec::with_capacity(pending.len());
+        for (tag, (it, off, bytes)) in pending.into_iter().enumerate() {
+            items.push(it);
             ranges.push((
                 tag,
                 u64::try_from(off).map_err(|_| EngineError::new("偏移溢出"))?,
@@ -219,17 +233,45 @@ impl Qwen4Model {
             return Err(EngineError::new("恢复快照块编号非法或重复"));
         }
         let it = plan.items[tag];
-        let ptable = self.kv_pool.ptable_row_addr(slot);
-        self.kv_pool.scatter_from_vec(
-            &self.imm,
-            &self.kt,
-            it.qi,
-            it.kind,
-            it.start_unit,
-            it.count_units,
-            ptable,
-            data,
-        )?;
+        if let Some(h) = it.kv_head {
+            let (pool_base, head_dim, _, _, _, pool_tokens) =
+                self.kv_pool.kind_params(it.qi, it.kind);
+            let head_bytes = head_dim * 2;
+            if data.len() != it.count_units * head_bytes {
+                return Err(EngineError::new("单头恢复块字节长度不符"));
+            }
+            self.kv_pool.staging_host.write_bytes(data)?;
+            let end_tok = it.start_unit + it.count_units;
+            let mut seg = it.start_unit;
+            while seg < end_tok {
+                let pi = seg / KV_PAGE_TOKENS;
+                let seg_end = ((pi + 1) * KV_PAGE_TOKENS).min(end_tok);
+                let pid = *self.slot_meta[slot]
+                    .page_ids
+                    .get(pi)
+                    .ok_or_else(|| EngineError::new("恢复物理页缺失"))?;
+                let pid_us =
+                    usize::try_from(pid).map_err(|_| EngineError::new("物理页号转换失败"))?;
+                let phys_t = pid_us * KV_PAGE_TOKENS + (seg - pi * KV_PAGE_TOKENS);
+                let dst = pool_base + (h * pool_tokens + phys_t) * head_bytes;
+                let src = self.kv_pool.staging_host.addr() + (seg - it.start_unit) * head_bytes;
+                self.imm.copy(dst, src, (seg_end - seg) * head_bytes)?;
+                seg = seg_end;
+            }
+            self.imm.exec_sync()?;
+        } else {
+            let ptable = self.kv_pool.ptable_row_addr(slot);
+            self.kv_pool.scatter_from_vec(
+                &self.imm,
+                &self.kt,
+                it.qi,
+                it.kind,
+                it.start_unit,
+                it.count_units,
+                ptable,
+                data,
+            )?;
+        }
         plan.received[tag] = true;
         plan.remaining = plan
             .remaining

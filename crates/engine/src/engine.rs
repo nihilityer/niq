@@ -141,7 +141,9 @@ pub struct Engine {
     max_batch: usize,
     image_token_id: u32,
     model_dir: PathBuf,
-    decision_heads: Vec<DecisionHead>,
+    pub(crate) decision_heads: Vec<Arc<DecisionHead>>,
+    pub(crate) model_fp: String,
+    pub(crate) model_hidden: usize,
     sched: Scheduler,
 }
 
@@ -172,6 +174,8 @@ impl Engine {
             eot: tok.special_id("<|endoftext|>").unwrap_or(248044),
         };
         let image_token_id = mcfg.image_token_id;
+        let model_hidden = mcfg.hidden;
+        let model_fp = crate::decision::compute_model_fingerprint(&cfg.model_path)?;
         let prefill_chunk = if cfg.prefill_chunk >= 128 {
             cfg.prefill_chunk.min(8192)
         } else {
@@ -197,6 +201,8 @@ impl Engine {
             image_token_id,
             model_dir: cfg.model_path.clone(),
             decision_heads: Vec::new(),
+            model_fp,
+            model_hidden,
             sched,
         })
     }
@@ -279,7 +285,7 @@ impl Engine {
                 self.model.model_max_ctx()
             )));
         }
-        Ok(self.sched.enqueue(spec))
+        Ok(self.sched.enqueue(spec, &self.decision_heads))
     }
 
     /// 推进一轮调度。
@@ -287,12 +293,8 @@ impl Engine {
     /// # Errors
     /// GPU 前向或分页池操作失败时返回错误。
     pub fn pump(&mut self) -> Result<bool, EngineError> {
-        self.sched.pump(
-            &mut self.model,
-            &self.tok,
-            self.prefill_chunk,
-            &self.decision_heads,
-        )
+        self.sched
+            .pump(&mut self.model, &self.tok, self.prefill_chunk)
     }
 
     /// 是否还有未完成任务。

@@ -1,9 +1,13 @@
 //! `OpenAI` 兼容 HTTP/SSE 服务。
 
+mod flywheel_log;
+mod job_types;
+mod options;
 mod respond;
 pub mod stream;
 mod systemone;
 mod systemone_body;
+mod systemone_reload;
 mod tool_choice;
 
 use tool_choice::resolve_tool_choice;
@@ -16,6 +20,7 @@ use axum::extract::{Json, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use job_types::{GenerateJob, MmJobData, WorkerJob};
 use nihility_iq_engine::chat::{TemplateOptions, encode_chat};
 use nihility_iq_engine::config::ModelConfig;
 use nihility_iq_engine::decision::{DecisionHead, compute_model_fingerprint};
@@ -32,50 +37,23 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use types::{
     ChatRequest, CompletionRequest, ErrorBody, ErrorResponse, ModelItem, ModelsResponse, StopField,
 };
-use worker::{GenerateJob, MetricsSnapshot, WorkerJob, spawn_worker};
+use worker::{MetricsSnapshot, spawn_worker};
 
-/// 服务启动参数。
-#[derive(Debug, Clone)]
-pub struct ServeOptions {
-    /// 监听地址
-    pub host: String,
-    /// 监听端口
-    pub port: u16,
-    /// 模型路径
-    pub model_path: PathBuf,
-    /// 最大上下文长度
-    pub max_ctx: usize,
-    /// 显存专家缓存预算（GB）
-    pub expert_cache_gb: f64,
-    /// 模型对外标识
-    pub model_id: String,
-    /// 可选 API Key
-    pub api_key: Option<String>,
-    /// 默认采样参数
-    pub sample: SampleParams,
-    /// 最大并发批大小
-    pub max_batch: usize,
-    /// prefill 分块 token 数
-    pub prefill_chunk: usize,
-    /// KV 分页池预算
-    pub kv_pool_gb: f64,
-    /// KV 快照目录
-    pub kv_cache_dir: Option<PathBuf>,
-    /// KV 快照预算
-    pub kv_cache_gb: f64,
-    /// 决策头目录（可选）
-    pub decision_head_dir: Option<PathBuf>,
-}
+pub use options::ServeOptions;
 
+#[derive(Clone, Copy)]
 struct HeadSlotInfo {
     head_idx: usize,
     num_slots: usize,
 }
 
 struct AppState {
+    decision_head_dir: Option<PathBuf>,
+    flywheel_enabled: bool,
+    model_fp: String,
     ready: Arc<AtomicBool>,
     jobs: Arc<Mutex<std::sync::mpsc::Sender<WorkerJob>>>,
-    heads: BTreeMap<String, HeadSlotInfo>,
+    heads: std::sync::RwLock<BTreeMap<String, HeadSlotInfo>>,
     metrics: Arc<Mutex<MetricsSnapshot>>,
     tokenizer: Arc<Tokenizer>,
     max_ctx: usize,
@@ -135,12 +113,19 @@ fn auth_guard(state: &AppState, headers: &HeaderMap) -> Option<Response> {
 /// # Errors
 /// 端口绑定失败或服务异常退出时返回错误。
 pub async fn run_server(opts: ServeOptions) -> Result<(), String> {
+    let model_fp = compute_model_fingerprint(&opts.model_path).map_err(|e| e.message)?;
     let mut head_list = Vec::new();
     if let Some(dir) = &opts.decision_head_dir {
         let mcfg = ModelConfig::from_dir(&opts.model_path).map_err(|e| e.message)?;
-        let fp = compute_model_fingerprint(&opts.model_path).map_err(|e| e.message)?;
-        head_list = DecisionHead::load_all(dir, mcfg.hidden, &fp).map_err(|e| e.message)?;
+        head_list = DecisionHead::load_all(dir, mcfg.hidden, &model_fp).map_err(|e| e.message)?;
     }
+    let flywheel = match &opts.decision_log_dir {
+        Some(d) => Some(
+            flywheel_log::FlywheelLogger::new(d).map_err(|e| format!("初始化飞轮记录失败: {e}"))?,
+        ),
+        None => None,
+    };
+    let flywheel_enabled = flywheel.is_some();
     let mut head_map = BTreeMap::new();
     for (idx, h) in head_list.iter().enumerate() {
         head_map.insert(
@@ -151,7 +136,14 @@ pub async fn run_server(opts: ServeOptions) -> Result<(), String> {
             },
         );
     }
-    let state = spawn_worker(&opts, head_list, head_map)?;
+    let state = spawn_worker(
+        &opts,
+        head_list,
+        head_map,
+        flywheel,
+        flywheel_enabled,
+        model_fp,
+    )?;
     let app = Router::new()
         .route("/health", get(health))
         .route("/v1/models", get(models))
@@ -161,6 +153,7 @@ pub async fn run_server(opts: ServeOptions) -> Result<(), String> {
         .merge(
             Router::new()
                 .route("/v1/systemone", post(systemone::system_one))
+                .route("/v1/systemone/reload", post(systemone_reload::reload_heads))
                 .route_layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)),
         )
         .with_state(state);
@@ -198,7 +191,12 @@ async fn models(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
         created: state.created,
         owned_by: "nihility-iq",
     }];
-    for name in state.heads.keys() {
+    let heads_guard = state.heads.read().ok();
+    let head_names: Vec<String> = heads_guard
+        .as_ref()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    for name in head_names {
         data.push(ModelItem {
             id: name.clone(),
             object: "model",
@@ -243,7 +241,7 @@ fn stop_vec(s: Option<&StopField>) -> Vec<String> {
 fn submit(
     state: &AppState,
     prompt_ids: Vec<u32>,
-    mm: Option<worker::MmJobData>,
+    mm: Option<MmJobData>,
     sample: SampleParams,
     max_new: usize,
     stop: Vec<String>,
@@ -370,7 +368,7 @@ async fn chat_completions(
         }
         (
             Vec::new(),
-            Some(worker::MmJobData {
+            Some(MmJobData {
                 messages: req.messages.clone(),
                 opts,
                 images,

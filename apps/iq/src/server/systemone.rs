@@ -18,7 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
 
-use super::worker::{DecisionHttpJob, WorkerJob};
+use super::flywheel_log::{PendingLog, criteria_to_dataset_json};
+use super::job_types::{DecisionHttpJob, WorkerJob};
 use super::{AppState, auth_guard, err_resp, systemone_body};
 use std::collections::HashMap;
 
@@ -76,14 +77,30 @@ fn text_of(v: &JVal) -> String {
         .map_or_else(|| python_json_dumps(v), str::to_owned)
 }
 
+fn raw_bytes_of_source(src: &str) -> Option<Vec<u8>> {
+    if let Some(rest) = src.strip_prefix("data:") {
+        let (_, payload) = rest.split_once(',')?;
+        let clean: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
+        return base64::engine::general_purpose::STANDARD
+            .decode(clean.as_bytes())
+            .ok();
+    }
+    let p = src.strip_prefix("file://").unwrap_or(src);
+    std::fs::read(p).ok()
+}
+
+type InputsOut = (String, Arc<Vec<ImageInput>>, Vec<Vec<u8>>);
+
 fn build_inputs(
     req: &SystemOneRequest,
     part_files: &HashMap<String, Vec<u8>>,
-) -> Result<(String, Arc<Vec<ImageInput>>), String> {
+) -> Result<InputsOut, String> {
     let mut images: Vec<ImageInput> = Vec::new();
+    let mut raw_list: Vec<Vec<u8>> = Vec::new();
     if let Some(srcs) = &req.images {
         for src in srcs {
             let im = ImageInput::from_source(src).map_err(|e| e.message)?;
+            raw_list.push(raw_bytes_of_source(src).unwrap_or_default());
             images.push(im);
         }
     }
@@ -97,6 +114,7 @@ fn build_inputs(
                 let raw = part_files
                     .get(part)
                     .ok_or_else(|| format!("multipart 中找不到资产 {key} 对应的部件 {part}"))?;
+                raw_list.push(raw.clone());
                 ImageInput::from_bytes(raw).map_err(|e| e.message)?
             } else {
                 if let Some(f) = &a.format
@@ -112,6 +130,7 @@ fn build_inputs(
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(clean.as_bytes())
                     .map_err(|e| format!("资产 {key} base64 解码失败: {e}"))?;
+                raw_list.push(bytes.clone());
                 ImageInput::from_bytes(&bytes).map_err(|e| e.message)?
             };
             images.push(im);
@@ -123,14 +142,14 @@ fn build_inputs(
     } else {
         strip_asset_refs(&req.state, &asset_keys)
     };
-    Ok((text_of(&state_val), Arc::new(images)))
+    Ok((text_of(&state_val), Arc::new(images), raw_list))
 }
 
 fn question_prompt(
     q: &QuestionInput,
     state_text: &str,
     num_slots: usize,
-) -> Result<DecisionPrompt, String> {
+) -> Result<(DecisionPrompt, String), String> {
     let instr = text_of(&q.instructions);
     match q.qtype.as_str() {
         "noul" => {
@@ -145,19 +164,37 @@ fn question_prompt(
                 }
                 Some(_) => return Err("noul criteria 必须是对象".to_owned()),
             };
-            DecisionPrompt::new_noul(state_text.to_owned(), instr, t, f, num_slots)
-                .map_err(|e| e.message)
+            let cj = criteria_to_dataset_json(
+                "noul",
+                q.criteria.as_ref().unwrap_or(&JVal::Null),
+                (JVal::Str("Yes".to_owned()), JVal::Str("No".to_owned())),
+            );
+            let dp = DecisionPrompt::new_noul(state_text.to_owned(), instr, t, f, num_slots)
+                .map_err(|e| e.message)?;
+            Ok((dp, cj))
         }
         "choice" => match &q.criteria {
             Some(JVal::Obj(pairs)) => {
+                let cj = criteria_to_dataset_json(
+                    "choice",
+                    &q.criteria.clone().unwrap_or(JVal::Null),
+                    (JVal::Null, JVal::Null),
+                );
                 DecisionPrompt::new_choice(state_text.to_owned(), instr, pairs.clone(), num_slots)
+                    .map(|dp| (dp, cj))
                     .map_err(|e| e.message)
             }
             _ => Err("choice criteria 必须是对象".to_owned()),
         },
         "score" => match &q.criteria {
             Some(JVal::Arr(vals)) => {
+                let cj = criteria_to_dataset_json(
+                    "score",
+                    &q.criteria.clone().unwrap_or(JVal::Null),
+                    (JVal::Null, JVal::Null),
+                );
                 DecisionPrompt::new_score(state_text.to_owned(), instr, vals.clone(), num_slots)
+                    .map(|dp| (dp, cj))
                     .map_err(|e| e.message)
             }
             _ => Err("score criteria 必须是数组".to_owned()),
@@ -191,27 +228,35 @@ pub(super) async fn system_one(
             "server_error",
         );
     }
-    if state.heads.is_empty() {
-        return err_resp(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "未加载决策头，请通过 --decision-head-dir 配置",
-            "server_error",
-        );
-    }
-    let Some(hinfo) = state.heads.get(&req.model) else {
-        let avail: Vec<&str> = state.heads.keys().map(String::as_str).collect();
-        return err_resp(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "未找到决策头 model={}，可用头: {}",
-                req.model,
-                avail.join(", ")
-            ),
-            "invalid_request_error",
-        );
+    let (head_idx, num_slots) = {
+        let Ok(heads) = state.heads.read() else {
+            return err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "决策头表锁错误",
+                "server_error",
+            );
+        };
+        if heads.is_empty() {
+            return err_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "未加载决策头，请通过 --decision-head-dir 配置",
+                "server_error",
+            );
+        }
+        let Some(hinfo) = heads.get(&req.model) else {
+            let avail: Vec<&str> = heads.keys().map(String::as_str).collect();
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "未找到决策头 model={}，可用头: {}",
+                    req.model,
+                    avail.join(", ")
+                ),
+                "invalid_request_error",
+            );
+        };
+        (hinfo.head_idx, hinfo.num_slots)
     };
-    let head_idx = hinfo.head_idx;
-    let num_slots = hinfo.num_slots;
 
     if req.questions.0.is_empty() || req.questions.0.len() > MAX_QUESTIONS_PER_REQ {
         return err_resp(
@@ -231,7 +276,7 @@ pub(super) async fn system_one(
         }
     }
 
-    let (state_text, images) = match build_inputs(&req, &part_files) {
+    let (state_text, images, raw_images) = match build_inputs(&req, &part_files) {
         Ok(v) => v,
         Err(msg) => {
             return err_resp(StatusCode::BAD_REQUEST, msg, "invalid_request_error");
@@ -240,7 +285,7 @@ pub(super) async fn system_one(
     let mut prompts = Vec::with_capacity(req.questions.0.len());
     for (qid, q) in &req.questions.0 {
         match question_prompt(q, &state_text, num_slots) {
-            Ok(dp) => prompts.push((qid.clone(), dp)),
+            Ok((dp, cj)) => prompts.push((qid.clone(), dp, cj, text_of(&q.instructions))),
             Err(msg) => {
                 return err_resp(
                     StatusCode::BAD_REQUEST,
@@ -253,8 +298,21 @@ pub(super) async fn system_one(
 
     let cancel = Arc::new(AtomicBool::new(false));
     let mut pending = Vec::with_capacity(prompts.len());
-    for (qid, dp) in prompts {
+    for (qid, dp, criteria_json, instr_text) in prompts {
         let (tx, rx) = oneshot::channel();
+        let log_ctx = if state.flywheel_enabled {
+            Some(PendingLog {
+                head: req.model.clone(),
+                model_fingerprint: state.model_fp.clone(),
+                q_type: dp.q_type().as_str().to_owned(),
+                state_text: state_text.clone(),
+                instructions_text: instr_text,
+                criteria_json,
+                images_raw: raw_images.clone(),
+            })
+        } else {
+            None
+        };
         let job = DecisionHttpJob {
             prompt_text: dp.prompt_text(images.len()),
             images: Arc::clone(&images),
@@ -265,9 +323,11 @@ pub(super) async fn system_one(
                 choice_keys: dp.choice_keys(),
                 levels: dp.score_levels().to_vec(),
                 export_hidden: false,
+                state_prefix_len: Some(0),
             },
             cancel: Arc::clone(&cancel),
             reply: tx,
+            log_ctx,
         };
         let send_res = state
             .jobs

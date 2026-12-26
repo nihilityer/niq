@@ -116,11 +116,56 @@ cargo doc --workspace --no-deps
    ```
    下载 `bf16-general` 的 `head.safetensors` 与 `config.json` 回本机。
 
+### 数据飞轮闭环（日常可选记录 → 人工确认/修正 → 离线重训 → 热重载上线）
+
+平时跑决策服务时按需打开 `--decision-log-dir`（例如指向 NAS 的 `AI/niq/flywheel`）：
+- 服务只顺序新增不可变分段 `seg_*.jsonl`（人可读样本与预测元数据）与对应 `.bin`（每题当时的 2048 维 `last_hidden`），把当时的输入图像按 SHA-256 存到 `images/` 子目录。**重训线性头时直接复用记录里的 hidden，不需要再跑 35B 主干**。
+- 同一 `state` 派生的多个问题共享同一个 `state_id`（`fw_` 前缀的内容哈希），训练合并时按 `state_id` 哈希 80% 进训练池、20% 进独立留出集 `flywheel_val`，杜绝同一上下文跨集泄漏。与模型指纹不符或 `h_finite=false` 的记录自动跳过并计数报告。
+
+人工复核工具 `tools/decision/flywheel.py`（纯标准库，不需要 numpy/torch）：
+```bash
+FW_DIR="/path/to/flywheel"
+PY=tools/decision/flywheel.py
+
+# 1. 按置信度从低到高列出待复核样本（优先看模型最没把握的难例）
+python3 "$PY" --dir "$FW_DIR" list --limit 30 --status pending
+python3 "$PY" --dir "$FW_DIR" stats
+
+# 2. 标注：认可预测 / 人工指定正确答案 / 标记不进训练
+python3 "$PY" --dir "$FW_DIR" mark <sample_id> --accept
+python3 "$PY" --dir "$FW_DIR" mark <sample_id> --gold <正确标签>
+python3 "$PY" --dir "$FW_DIR" mark <sample_id> --reject
+# 同一个 sample_id 多次标注以最后一条为准；可一次给多个 sample_id 批量 accept/reject
+
+# 3. 导出已确认/修正样本为标准数据集 JSONL（images/criteria/gold/split 全符合 v1 pack 格式）
+python3 "$PY" --dir "$FW_DIR" export --out "$FW_DIR/export_reviewed.jsonl"
+```
+
+一键合并重训 + 部署 + 在线热重载（线性头不需要重载模型，只原子替换 CPU 头权重）：
+```bash
+NAS="/path/to/nas/niq"
+export PYTHONPATH=~/.cache/niq-offline-pylib
+export NIQ_API_KEY="$(cat ~/.local/share/nihility-iq/api_token)"
+
+python3 tools/decision/train_head_numpy.py \
+  --cache "$NAS/int6_hidden/v1_canonical_train" \
+  --cache "$NAS/int6_hidden/v1_canonical_eval" \
+  --flywheel-dir "$NAS/flywheel" \
+  --pack "$NAS/dataset/systemone_multimodal_v1" \
+  --model-fingerprint "$(cat $NAS/reports/model_fingerprint.txt)" \
+  --out-head "$NAS/heads/systemone-general-flywheel" \
+  --deploy-dir models/decision-heads/systemone-general \
+  --reload-url http://127.0.0.1:8091/v1/systemone/reload \
+  --report-dir "$NAS/reports/flywheel_latest"
+```
+- 报告里的 `metrics_flywheel_val` 是本次合并训练时未参与训练的飞轮留出样本表现，可用于观察你的真实业务分布上是否越训越好；`metrics_test` 仍是公开数据集冻结盲测（只在未破坏防泄漏切分时用于对照）。
+- 若 `--reload-url` 调用失败或返回 400，脚本会以非零退出码明确报错（文件仍已写好，可人工检查后再调一次 `POST /v1/systemone/reload`），绝不把未生效说成已生效。
+
 ### 路线 A：本机 A770 采 INT6 hidden + NAS 存储 + 离线训头（默认推荐）
 
 部署主干即 niq INT6 主干（专家 INT6、PLE INT8、非专家 BF16），直接在本机 A770 上导出它的最终 hidden，训出的线性头部署零量化域差；同时不依赖 torch，线性头与温度拟合在本机或离线电脑 CPU 上用 numpy BLAS 数秒到几分钟即可完成。
 
-数据目录全部放在 NAS（例如 SMB 共享挂载到本机后对应路径 `/run/user/<uid>/gvfs/smb-share:server=<host>,share=<share>/AI/niq`），本机只保留模型权重与最终选用的头权重。数据集包放在 `<NAS>/dataset/systemone_multimodal_v1`，本机仓库内可用软链接指过去（`models/systemone_multimodal_v1` 指向 NAS 目录），命令中仍按原相对路径引用即可。
+数据目录全部放在 NAS（例如 SMB 共享挂载到本机后的目录 `/mnt/nas/AI/niq`），本机只保留模型权重与最终选用的头权重。`tools/decision/nas/` 下的脚本复制到 `<NAS>/control/` 后通过 `NIQ_REPO`（仓库根目录）、可选 `NIQ_MODEL`（模型目录）指定本机路径；`progress.py` 用 `--nas` 或 `NIQ_NAS_DIR` 指定数据根目录；`flywheel.py` 用 `--dir` 或 `NIQ_FLYWHEEL_DIR` 指定飞轮目录。数据集包放在 `<NAS>/dataset/systemone_multimodal_v1`，本机仓库内可用软链接指过去（`models/systemone_multimodal_v1` 指向 NAS 目录），命令中仍按原相对路径引用即可。
 
 离线 Python 依赖（本机 `python3` 无 pip/venv 时）：
 - 把 `numpy`（必需）和 `pyarrow`/`pillow`（仅数据扩容采集需要）通过 `pip --target ~/.cache/niq-offline-pylib` 或离线 wheel 解压安装到该目录，运行时加 `PYTHONPATH=~/.cache/niq-offline-pylib` 即可，不修改系统 Python 包。

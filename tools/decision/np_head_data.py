@@ -121,6 +121,19 @@ class NpSplit:
         return s
 
 
+    def extend_from(self, other):
+        """在原地拼接另一份 NpSplit（软标签需之后统一 attach）。"""
+        for attr in ("X", "k", "gold", "qt", "is_abstain"):
+            v = getattr(other, attr)
+            cur = getattr(self, attr)
+            if v is None or (hasattr(v, "shape") and v.shape[0] == 0):
+                continue
+            setattr(self, attr, v if cur is None else np.concatenate([cur, v], axis=0))
+        self.sample_ids.extend(other.sample_ids)
+        self.sources.extend(other.sources)
+        self.soft_y = None
+        self.has_teacher = None
+
 def metas_from_record(r: dict, pack_mod):
     slots = pack_mod.active_slots(r)
     c_obj = pack_mod.parse_criteria(r)

@@ -136,6 +136,9 @@ enum Command {
         /// 决策头目录
         #[arg(long)]
         decision_head_dir: Option<PathBuf>,
+        /// 飞轮记录目录
+        #[arg(long)]
+        decision_log_dir: Option<PathBuf>,
     },
     /// 决策评测与导出
     Decision {
@@ -209,8 +212,9 @@ fn main() {
     match tracing_subscriber::fmt()
         .with_writer(io::stderr)
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,nihility_iq=info")),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                tracing_subscriber::EnvFilter::new("warn,niq=info,nihility_iq=info")
+            }),
         )
         .try_init()
     {
@@ -323,6 +327,7 @@ fn run() -> Result<(), AppError> {
             kv_cache_dir,
             kv_cache_gb,
             decision_head_dir,
+            decision_log_dir,
         } => {
             let expert_cache_gb = model.vram_expert_gb;
             let opts = server::ServeOptions {
@@ -345,6 +350,7 @@ fn run() -> Result<(), AppError> {
                 kv_cache_dir,
                 kv_cache_gb,
                 decision_head_dir,
+                decision_log_dir,
             };
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(4)

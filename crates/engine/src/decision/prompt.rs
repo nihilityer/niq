@@ -150,6 +150,16 @@ impl DecisionPrompt {
     /// 生成模板文本。
     #[must_use]
     pub fn prompt_text(&self, image_count: usize) -> String {
+        format!(
+            "{}{}",
+            self.state_prefix_text(image_count),
+            self.suffix_text()
+        )
+    }
+
+    /// 前缀提示文本。
+    #[must_use]
+    pub fn state_prefix_text(&self, image_count: usize) -> String {
         let vis_part = IMAGE_PLACEHOLDER.repeat(image_count);
         let state_txt = &self.state_text;
         let sep = if !vis_part.is_empty() && !state_txt.is_empty() {
@@ -159,14 +169,11 @@ impl DecisionPrompt {
         };
         let combined = format!("{vis_part}{sep}{state_txt}");
         let state_body = combined.trim();
+        format!("[state]\n{state_body}\n[/state]")
+    }
 
-        let mut lines = vec![
-            "[state]".to_owned(),
-            state_body.to_owned(),
-            "[/state]".to_owned(),
-            "[question]".to_owned(),
-            self.instructions.clone(),
-        ];
+    fn suffix_text(&self) -> String {
+        let mut lines = vec!["[question]".to_owned(), self.instructions.clone()];
         if self.q_type == QuestionType::Score {
             lines.push("Levels:".to_owned());
             for (i, desc) in self.levels.iter().enumerate() {
@@ -179,7 +186,8 @@ impl DecisionPrompt {
             }
         }
         lines.push("[/question]".to_owned());
-        let mut out = lines.join("\n");
+        let mut out = String::from("\n");
+        out.push_str(&lines.join("\n"));
         out.push_str(DECISION_SUFFIX);
         out
     }

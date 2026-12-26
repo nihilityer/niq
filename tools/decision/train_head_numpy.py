@@ -277,6 +277,11 @@ def main():
     ap.add_argument("--lambdas", default="0.0,0.3")
     ap.add_argument("--w-rps", default="0.0,0.5")
     ap.add_argument("--report-dir", default=None)
+    ap.add_argument("--flywheel-dir", default=None, help="飞轮记录目录（只合入已确认/修正样本）")
+    ap.add_argument("--flywheel-include-auto", action="store_true", help="也把高置信未审样本作为伪标签混入")
+    ap.add_argument("--deploy-dir", default=None, help="训练后原子部署头到本机目录")
+    ap.add_argument("--reload-url", default=None, help="训练部署后调用热重载接口 URL")
+    ap.add_argument("--api-key-env", default="NIQ_API_KEY", help="热重载鉴权读取的环境变量名")
     args = ap.parse_args()
 
     if not args.eval_only_head and not args.out_head:
@@ -303,7 +308,35 @@ def main():
     )
 
     num_slots = args.num_slots
+    if not args.model_fingerprint:
+        for cand in (
+            Path(args.deploy_dir) / "config.json" if args.deploy_dir else None,
+            Path(args.out_head) / "config.json" if args.out_head else None,
+        ):
+            if cand is not None and cand.is_file():
+                old_fp = str(json.loads(cand.read_text(encoding="utf-8")).get("model_fingerprint", ""))
+                if old_fp:
+                    args.model_fingerprint = old_fp
+                    break
+        if not args.model_fingerprint:
+            raise SystemExit("缺少 --model-fingerprint 且无法从已有头配置推断，请显式传入模型指纹")
+    flywheel_stats = None
+    flywheel_val_ds = None
+    if args.flywheel_dir:
+        import flywheel_cache
+        fw_train, fw_val, flywheel_stats = flywheel_cache.load_flywheel_splits(
+            args.flywheel_dir, pack_mod, args.model_fingerprint, args.flywheel_include_auto,
+        )
+        if len(fw_train) > 0:
+            sets["train"].extend_from(fw_train)
+        train_ds = sets["train"]
+        attach_soft_targets(train_ds, rec_by_id, tm, pack_mod, args.num_slots)
+        flywheel_val_ds = fw_val
+        print(f"[np_train] 飞轮样本合入后 train={len(train_ds)} fw_val={len(fw_val)} stats={flywheel_stats}", flush=True)
+
     report = {"args": {k: str(v) for k, v in vars(args).items()}, "cache_meta": sets["_meta"]}
+    if flywheel_stats is not None:
+        report["flywheel_stats"] = flywheel_stats
 
     if args.eval_only_head:
         d = Path(args.eval_only_head)
@@ -352,6 +385,9 @@ def main():
         report["temperatures"] = temps
         export_head(Path(args.out_head), W, b, temps, args.num_slots, args.model_fingerprint, args.base_model)
 
+    if flywheel_val_ds is not None and len(flywheel_val_ds) > 0:
+        report["metrics_flywheel_val"] = eval_numpy(W, b, flywheel_val_ds, num_slots, temps)
+
     for name, ds in (("calibration", cal_ds), ("val", sets["val"]), ("test", sets["test"])):
         m = eval_numpy(W, b, ds, num_slots, temps)
         if m is not None:
@@ -372,6 +408,32 @@ def main():
         "test_by_type": (report.get("metrics_test") or {}).get("by_type"),
         "report_path": str(rep_file),
     }
+    if args.deploy_dir and not args.eval_only_head:
+        deploy_dir = Path(args.deploy_dir)
+        deploy_dir.mkdir(parents=True, exist_ok=True)
+        src_files = Path(args.out_head)
+        import shutil
+        shutil.copyfile(src_files / "head.safetensors", deploy_dir / "head.safetensors.tmp")
+        os.replace(deploy_dir / "head.safetensors.tmp", deploy_dir / "head.safetensors")
+        shutil.copyfile(src_files / "config.json", deploy_dir / "config.json.tmp")
+        os.replace(deploy_dir / "config.json.tmp", deploy_dir / "config.json")
+        brief["deployed_dir"] = str(deploy_dir)
+
+    if args.reload_url:
+        import urllib.request
+        key = os.environ.get(args.api_key_env, "")
+        headers = {"Content-Type": "application/json"}
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        req = urllib.request.Request(args.reload_url, data=b"{}", headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body = resp.read().decode("utf-8")
+                brief["hot_reload_status"] = resp.status
+                brief["hot_reload_response"] = json.loads(body) if body else {}
+        except Exception as e:
+            raise SystemExit(f"热重载接口调用失败（训练与部署文件已完成，但在线重载未生效）: {e}")
+
     print("[np_train] 结果:\n" + json.dumps(brief, ensure_ascii=False, indent=2), flush=True)
 
 

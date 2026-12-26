@@ -1,6 +1,6 @@
 //! 调度器的槽位分配与前缀快照命中接入。
 
-use crate::decision::{DecisionHead, JobKind};
+use crate::decision::JobKind;
 use crate::error::EngineError;
 use crate::qwen4::Qwen4Model;
 use crate::tokenizer::Tokenizer;
@@ -9,11 +9,26 @@ use super::Scheduler;
 use super::job::JobPhase;
 
 impl Scheduler {
+    fn state_prefix_busy(&self, pidx: usize, snap_on: bool) -> bool {
+        let j = &self.jobs[pidx];
+        if !snap_on || j.is_multimodal || j.prefix_ckpt_len < 64 {
+            return false;
+        }
+        let p = j.prefix_ckpt_len;
+        self.jobs.iter().any(|a| {
+            a.id != j.id
+                && a.phase == JobPhase::Prefill
+                && !a.prefix_ckpt_saved
+                && a.prompt.len() > p
+                && j.prompt.len() > p
+                && a.prompt[..p] == j.prompt[..p]
+        })
+    }
+
     pub(super) fn assign_slots(
         &mut self,
         model: &mut Qwen4Model,
         tok: &Tokenizer,
-        heads: &[DecisionHead],
     ) -> Result<(), EngineError> {
         let mut guard = 0usize;
         while self.b_used < model.max_batch {
@@ -21,11 +36,20 @@ impl Scheduler {
             if guard > model.max_batch * 32 {
                 break;
             }
-            let Some(pidx) = self.jobs.iter().position(|j| j.phase == JobPhase::Pending) else {
+            let snap_on = model.snap_enabled();
+            let mut found = None;
+            for i in 0..self.jobs.len() {
+                if self.jobs[i].phase == JobPhase::Pending && !self.state_prefix_busy(i, snap_on) {
+                    found = Some(i);
+                    break;
+                }
+            }
+            let Some(pidx) = found else {
                 break;
             };
             let slot = self.b_used;
             let is_gen = self.jobs[pidx].kind.is_generate();
+            let is_dec = matches!(self.jobs[pidx].kind, JobKind::Decision(_));
             let (prompt_len, reused_parked) = {
                 let j = &self.jobs[pidx];
                 let pm = !j.is_multimodal
@@ -49,7 +73,8 @@ impl Scheduler {
                 } else {
                     None
                 };
-                (prompt_len, reused)
+                let reused_ok = reused.filter(|r| !is_dec || *r == prompt_len || r % 64 == 0);
+                (prompt_len, reused_ok)
             };
             if let Some(reused) = reused_parked {
                 tracing::info!(
@@ -64,12 +89,11 @@ impl Scheduler {
                 self.slot_jobs[slot] = Some(self.jobs[pidx].id);
                 self.b_used += 1;
                 if reused == prompt_len {
-                    self.finish_prompt_done(model, tok, pidx, heads)?;
+                    self.finish_prompt_done(model, tok, pidx)?;
                 } else {
                     self.jobs[pidx].phase = JobPhase::Prefill;
                 }
             } else {
-                let is_dec = matches!(self.jobs[pidx].kind, JobKind::Decision(_));
                 let snap_match = if model.snap_enabled() {
                     let mm_hash = self.jobs[pidx]
                         .mm
@@ -81,7 +105,9 @@ impl Scheduler {
                         });
                     model
                         .find_snapshot_for_prompt(&self.jobs[pidx].prompt, mm_hash)?
-                        .filter(|m| !(is_dec && m.token_len >= prompt_len))
+                        .filter(|m| {
+                            !(is_dec && (m.token_len >= prompt_len || m.token_len % 64 != 0))
+                        })
                 } else {
                     None
                 };
@@ -105,7 +131,7 @@ impl Scheduler {
                         self.slot_jobs[slot] = Some(id);
                         self.b_used += 1;
                         if m.token_len >= prompt_len {
-                            self.finish_prompt_done(model, tok, pidx, heads)?;
+                            self.finish_prompt_done(model, tok, pidx)?;
                         } else {
                             self.jobs[pidx].phase = JobPhase::Prefill;
                         }

@@ -13,6 +13,7 @@ niq serve -m models/qwen4-35b-a3b --host 0.0.0.0 --port 8091 --model-id qwen4-35
 - `POST /v1/chat/completions`：对话补全，支持 `stream` SSE 流式、`image_url` 图像输入、`tools` / `tool_choice` 工具调用、`max_tokens` / `max_completion_tokens`、`temperature` 及 `chat_template_kwargs`（如 `enable_thinking`）。
 - `POST /v1/completions`：文本补全。
 - `POST /v1/systemone`：SystemOne 概率决策（需配置 `--decision-head-dir`），兼容 TypeSafe Jev 接口格式。
+- `POST /v1/systemone/reload`：热重载 `--decision-head-dir` 下的线性决策头（需配置 `--decision-head-dir`，同样走 Bearer 鉴权），不重启服务、不影响在途请求。
 - `GET /metrics`：运行指标。
 
 通过 `--api-key <key>` 或环境变量 `NIQ_API_KEY` 开启 Bearer 认证：请求头带 `Authorization: Bearer <key>`。`/v1/models`、两个补全接口与 `/v1/systemone` 鉴权，`/health` 与 `/metrics` 供健康检查和监控不鉴权。`/v1/models` 除基础模型外还会列出已加载的决策头名称。
@@ -87,7 +88,15 @@ curl http://127.0.0.1:8091/v1/systemone \
 }
 ```
 
-- 同一请求中的多个 `questions` 共享 `state` 文本并并发进入连续批调度器，问题之间结果相互独立。精确命中驻留槽位 hidden 缓存时零 prefill 返回；只命中部分前缀快照时复用前缀并 prefill 后缀。决策任务本身不写 SSD 快照，避免产生没有 `last_logits` 的快照影响文本生成精确命中。
+- **长上下文 `state` 前缀固化复用**（需 `--kv-cache-gb > 0` 开启 SSD 快照，默认 32GB 已开启）：
+  - `build_prompt` 的前缀固定为 `[state]\n...\n[/state]`，问题部分从 `\n[question]` 开始。某 `state` 的第一道题冷 prefill 时会先把 `[state]...[/state]` 这一段精确前缀向下取 64 对齐得到 `P`（`P >= 64` 且小于整题长度才启用；因引擎 prefill 块边界需 64 对齐，取整后与整题连续分块逐位一致），写成一个 `kind=0` 全量快照（含真实 `last_logits`；同 key 自动去重），然后接着 prefill 本题后缀。
+  - 后续同一 `state` 的问题通过现有快照前缀匹配恢复这 `P` 个 token 的 KV/GDN 状态，**只 prefill 各自的 `[question]...` 后缀**。同一请求内多道题并发到达时，尚未保存前缀快照的首题会优先占槽 prefill，共享同一 `state` 前缀的其余题暂候其前缀快照落盘（不阻塞其它 `state` 任务），随后一起命中快照并行跑后缀；决策任务只命中长度 `< prompt_len` 且为 64 倍数的快照。
+  - 决策任务完成时仍不写整题快照（`last_logits` 缺省避免干扰文本生成精确命中）；决策只利用已有快照的部分前缀（严格 `m.token_len < prompt_len`），在途任务通过 `Arc` 持有发起时的线性头引用，热重载不会改变在途任务使用的权重。
+- `POST /v1/systemone/reload`（请求体可为 `{}`）会在线程调度间隙重新读取 `--decision-head-dir` 下全部头子目录并原子替换内存头列表与 `model` 名称映射，返回 `{"reloaded": ["systemone-general", ...]}`；若新文件形状/温度/指纹校验失败，返回 400 且**保留旧头继续服务**。
+- **可选数据飞轮记录**：`niq serve` 加 `--decision-log-dir <目录>`（默认不开启、零记录开销）后，每个成功完成的决策子问题会被异步记录到该目录：
+  - `seg_XXXXXX.bin` + `seg_XXXXXX.jsonl`：每 64 条（或空闲 2 秒）原子成段落盘。`.bin` 存每题当时的 `last_hidden`（2048 个 f32 = 8KB/条），`.jsonl` 每行包含与数据集相同的 `sample_id/state_id/q_type/state/images/instructions/criteria/gold/meta` 字段（`images` 指向日志目录下 `images/` 中按 SHA-256 去重保存的原图），外加 `pred_gold/pred_probs/confidence/top_prob/model_fingerprint/head/ts/h_finite/h_row`。`gold` 初始填模型预测标签，人工确认/修正后覆盖。
+  - 原始分段文件只写一次不改；人工标注单独追加到 `annotations.jsonl`（同一 `sample_id` 最后一条生效），支持 `accept` / `correct` / `reject`（用法见 `docs/development.md`「数据飞轮闭环」）。
+  - `/metrics` 新增 `flywheel_written_total`、`flywheel_log_errors`、`flywheel_log_dropped` 三个字段；写盘失败或队列满不会静默（分别累加计数并打 error 日志，绝不阻塞推理）。
 - 错误返回：`model` 不存在、`questions` 为空（或 >256 个）、题型不支持（含 `box`）、选项/等级数量越界、base64/图像损坏、prompt 超上下文上限均返回 HTTP 400；未配置决策头返回 HTTP 503；鉴权失败返回 401。
 
 ## 工具调用（Function Calling）
@@ -133,6 +142,7 @@ curl http://127.0.0.1:8091/v1/chat/completions \
 | `--kv-cache-dir` | `~/.cache/nihility-iq/kv` | SSD 快照目录（遵循 `XDG_CACHE_HOME`，建议放 SSD 而非 `/tmp`） |
 | `--kv-cache-gb` | `32.0` | SSD 快照磁盘预算（GB），超出按 LRU 淘汰未引用文件；设 `0` 关闭 SSD 快照 |
 | `--decision-head-dir` | 未配置 | SystemOne 决策头根目录（子目录名作为 `model` 名） |
+| `--decision-log-dir` | 未开启 | 决策飞轮记录目录（记录 hidden、图像与预测元数据，配合人工复核离线重训） |
 
 ## 前缀缓存与多模态复用
 

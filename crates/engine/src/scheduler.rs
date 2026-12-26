@@ -1,6 +1,7 @@
 //! 分块 prefill 与批解码交错的连续批调度器。
 
 mod admit;
+mod decision_done;
 mod job;
 mod restore;
 
@@ -9,8 +10,10 @@ use std::time::Instant;
 
 use job::{Job, JobPhase};
 
-use crate::decision::{DecisionHead, build_answer};
-use crate::engine::{DecisionOutput, EngineEvent, EngineJobSpec, FinishReason, JobKind};
+use std::sync::Arc;
+
+use crate::decision::DecisionHead;
+use crate::engine::{EngineEvent, EngineJobSpec, FinishReason};
 use crate::error::EngineError;
 use crate::qwen4::{MmPrefillData, Qwen4Model};
 use crate::tokenizer::Tokenizer;
@@ -61,7 +64,7 @@ impl Scheduler {
         !self.jobs.is_empty()
     }
 
-    pub fn enqueue(&mut self, spec: EngineJobSpec) -> u64 {
+    pub fn enqueue(&mut self, spec: EngineJobSpec, heads: &[Arc<DecisionHead>]) -> u64 {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         let seed = self.seed.wrapping_add(id);
@@ -74,9 +77,29 @@ impl Scheduler {
             spec.max_new,
             self.ids,
         );
+        let (decision_head, prefix_ckpt_len) = match &spec.kind {
+            crate::engine::JobKind::Generate => (None, 0),
+            crate::engine::JobKind::Decision(dspec) => {
+                let head = if dspec.export_hidden {
+                    None
+                } else {
+                    heads.get(dspec.head_idx).cloned()
+                };
+                let plen = if dspec.export_hidden {
+                    0
+                } else {
+                    let raw = dspec.state_prefix_len.unwrap_or(0);
+                    (raw / 64) * 64
+                };
+                (head, plen)
+            }
+        };
         self.jobs.push(Job {
             id,
             kind: spec.kind,
+            decision_head,
+            prefix_ckpt_len,
+            prefix_ckpt_saved: false,
             prompt: spec.prompt_ids,
             is_multimodal: spec.mm.is_some(),
             mm: spec.mm,
@@ -269,70 +292,11 @@ impl Scheduler {
         v
     }
 
-    pub(super) fn finish_prompt_done(
-        &mut self,
-        model: &Qwen4Model,
-        tok: &Tokenizer,
-        idx: usize,
-        heads: &[DecisionHead],
-    ) -> Result<(), EngineError> {
-        let slot = self.jobs[idx].slot;
-        match self.jobs[idx].kind.clone() {
-            JobKind::Generate => {
-                let lg = model
-                    .slot_last_logits(slot)
-                    .ok_or_else(|| EngineError::new("任务完成缺少 logits"))?
-                    .to_vec();
-                self.jobs[idx].phase = JobPhase::Decode;
-                let j = &mut self.jobs[idx];
-                j.finish = j.state.consume_logits(&lg, tok, &j.out);
-                j.mm = None;
-            }
-            JobKind::Decision(dspec) => {
-                let h = model
-                    .slot_last_hidden(slot)
-                    .ok_or_else(|| EngineError::new("决策任务缺少末尾 hidden"))?
-                    .to_vec();
-                let output = if dspec.export_hidden {
-                    DecisionOutput {
-                        answer: None,
-                        hidden: Some(h),
-                    }
-                } else {
-                    let head = heads
-                        .get(dspec.head_idx)
-                        .ok_or_else(|| EngineError::new("决策头索引越界"))?;
-                    let logits = head.logits(&h, &dspec.active_slots)?;
-                    let answer = build_answer(
-                        dspec.q_type,
-                        &logits,
-                        head.temperature(dspec.q_type),
-                        &dspec.choice_keys,
-                        &dspec.levels,
-                    )?;
-                    DecisionOutput {
-                        answer: Some(answer),
-                        hidden: None,
-                    }
-                };
-                let j = &mut self.jobs[idx];
-                j.mm = None;
-                j.finish = if j.out.send(EngineEvent::Decision { output }).is_ok() {
-                    Some(FinishReason::Stop)
-                } else {
-                    Some(FinishReason::Cancelled)
-                };
-            }
-        }
-        Ok(())
-    }
-
     fn step_prefill(
         &mut self,
         model: &mut Qwen4Model,
         tok: &Tokenizer,
         chunk_cfg: usize,
-        heads: &[DecisionHead],
     ) -> Result<(), EngineError> {
         let cap = model.prefill_scratch_cap();
         let budget = chunk_cfg.clamp(128, cap);
@@ -364,7 +328,19 @@ impl Scheduler {
                 if start >= prompt_len {
                     continue;
                 }
-                let count = (prompt_len - start).min(chunk_cfg).min(cap);
+                let is_gen = self.jobs[idx].kind.is_generate();
+                let want_prefix = !is_gen
+                    && model.snap_enabled()
+                    && self.jobs[idx].prefix_ckpt_len.is_multiple_of(64)
+                    && self.jobs[idx].prefix_ckpt_len > start
+                    && self.jobs[idx].prefix_ckpt_len < prompt_len
+                    && !self.jobs[idx].prefix_ckpt_saved;
+                let stage_end = if want_prefix {
+                    self.jobs[idx].prefix_ckpt_len
+                } else {
+                    prompt_len
+                };
+                let count = (stage_end - start).min(chunk_cfg).min(cap);
                 let pages_now = ceil_pages(start);
                 let pages_next = ceil_pages(start + count);
                 let need_new = pages_next.saturating_sub(pages_now) + 1;
@@ -380,28 +356,33 @@ impl Scheduler {
                     pos3: &m.pos3,
                     rope_delta: m.rope_delta,
                 });
-                let is_gen = self.jobs[idx].kind.is_generate();
+                let will_save_prefix = want_prefix && (start + count >= stage_end);
                 let t0 = Instant::now();
                 model.prefill_slot_chunk(
                     slot,
                     &chunk_tokens,
                     mm_view.as_ref(),
                     emergency,
-                    is_gen,
+                    is_gen || will_save_prefix,
                 )?;
                 let dt = t0.elapsed().as_secs_f64() * 1000.0;
                 self.jobs[idx].prefill_ms += dt;
                 let now_pos = model.slot_pos(slot);
-                let rem_prompt = self.jobs[idx].prompt.len();
-                if is_gen && now_pos < rem_prompt && now_pos.is_multiple_of(64) {
+                if is_gen && now_pos < prompt_len && now_pos.is_multiple_of(64) {
                     let _ = model.save_light_checkpoint(slot)?;
+                }
+                if will_save_prefix {
+                    if now_pos >= 16 {
+                        let _ = model.save_full_snapshot(slot)?;
+                    }
+                    self.jobs[idx].prefix_ckpt_saved = true;
                 }
                 spent += count;
                 progressed = true;
                 self.prefill_cursor = self.prefill_cursor.wrapping_add(1);
-                if model.slot_pos(slot) >= prompt_len {
-                    self.finish_prompt_done(model, tok, idx, heads)?;
-                    if is_gen && model.slot_pos(slot) >= 16 {
+                if now_pos >= prompt_len {
+                    self.finish_prompt_done(model, tok, idx)?;
+                    if is_gen && now_pos >= 16 {
                         let _ = model.save_full_snapshot(slot)?;
                     }
                 }
@@ -464,15 +445,14 @@ impl Scheduler {
         model: &mut Qwen4Model,
         tok: &Tokenizer,
         chunk_cfg: usize,
-        heads: &[DecisionHead],
     ) -> Result<bool, EngineError> {
         model.poll_snap_acks()?;
         self.mark_cancelled();
         self.reap_finished(model)?;
-        self.progress_restores(model, tok, heads)?;
-        self.assign_slots(model, tok, heads)?;
-        self.progress_restores(model, tok, heads)?;
-        self.step_prefill(model, tok, chunk_cfg, heads)?;
+        self.progress_restores(model, tok)?;
+        self.assign_slots(model, tok)?;
+        self.progress_restores(model, tok)?;
+        self.step_prefill(model, tok, chunk_cfg)?;
         self.step_decode(model, tok)?;
         self.mark_cancelled();
         self.reap_finished(model)?;

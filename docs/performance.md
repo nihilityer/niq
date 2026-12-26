@@ -63,3 +63,7 @@
 - 4 路并发混跑文本/图像突发请求：单请求含排队墙钟 p50 约 9.5 s（本引擎 prefill 按槽位串行推进、ViT 在 worker 线程串行预处理，并发越高排队越长）；官方 `typesafe_sdk` 默认 zstd JSON 与 multipart 图像请求均直接调通，`/v1/chat/completions` 对话功能同时正常。
 
 已知长跑边界：连续数小时、数万次无快照冷 prefill 的特征导出中曾出现约 0.06% 样本整行 hidden 为 NaN（同一批样本在新加载实例上重跑全部正常），离线特征加载器已显式过滤并在报告中记录；HTTP 推理路径对非有限 logits 直接报错返回错误响应，绝不返回 NaN 概率。
+- **`state` 前缀固化复用**（`--kv-cache-gb > 0`，64 对齐快照点 `P`）：约 6.3k token 纯文本 `state` 下挂 4 道不同问题（单请求并发提交，后缀各约 60–96 token），旧并发逻辑 4 题各自冷跑整批墙钟约 **17.8 s**；开启前缀固化与同前缀让位后整批墙钟降至 **7.37 s**，首题冷跑 prefill **4.71 s**，后三题 `cached_prefix_tokens` 均为 **6272**、单题 prefill **749–861 ms**。生产 `serve --kv-cache-gb 32` 下 3 题共享长 `state` 实测墙钟 **6.42 s**（首题 prefill 4.78 s，后两题各 0.74–0.75 s）。
+- **前缀复用数值一致性**：上述 64 对齐前缀快照恢复后后缀 prefill 的概率与 `--kv-cache-gb 0` 冷跑**最大绝对误差 `0.00e+00`**；无快照 HTTP 单题冷跑与 CLI `decision --max-batch 1` 导出 hidden 计算的概率最大误差 `≤ 8.98e-8`。
+- **快照恢复修复说明**：原 `kind=0` 快照在部分 KV 页命中显存热页、仅需从 SSD 读取尾部页时，K/V 字节偏移未按写盘块内 `[kv_head, token, dim]` 布局换算，导致尾页非首头 K/V 错位；现已改为按文件写盘块内单头连续段精确寻址并按物理页落位（生产 `docs/architecture.md` 所述快照格式不变）。
+- **飞轮离线合并重训**：CPU numpy 合并基础集（3.7 万条）+ 飞轮标注样本（含 `correct`/`accept` 标签与 NAS hidden 缓存）+ 导出部署 + `POST /v1/systemone/reload` 热重载单条命令总耗时约 **56 s**，在线后续请求立即使用新权重。
