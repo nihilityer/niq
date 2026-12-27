@@ -12,8 +12,8 @@ niq serve -m models/qwen4-35b-a3b --host 0.0.0.0 --port 8091 --model-id qwen4-35
 - `GET /v1/models`：模型列表。
 - `POST /v1/chat/completions`：对话补全，支持 `stream` SSE 流式、`image_url` 图像输入、`tools` / `tool_choice` 工具调用、`max_tokens` / `max_completion_tokens`、`temperature` 及 `chat_template_kwargs`（如 `enable_thinking`）。
 - `POST /v1/completions`：文本补全。
-- `POST /v1/systemone`：SystemOne 概率决策（需配置 `--decision-head-dir`），兼容 TypeSafe Jev 接口格式。
-- `POST /v1/systemone/reload`：热重载 `--decision-head-dir` 下的线性决策头（需配置 `--decision-head-dir`，同样走 Bearer 鉴权），不重启服务、不影响在途请求。
+- `POST /v1/systemone`：SystemOne 概率决策（模型目录内置 `decision-heads/` 时自动加载，或通过 `--decision-head-dir` 指定），兼容 TypeSafe Jev 接口格式。
+- `POST /v1/systemone/reload`：热重载当前决策头目录下的线性决策头（自动探测或 `--decision-head-dir` 指定，同样走 Bearer 鉴权），不重启服务、不影响在途请求。
 - `GET /metrics`：运行指标。
 
 通过 `--api-key <key>` 或环境变量 `NIQ_API_KEY` 开启 Bearer 认证：请求头带 `Authorization: Bearer <key>`。`/v1/models`、两个补全接口与 `/v1/systemone` 鉴权，`/health` 与 `/metrics` 供健康检查和监控不鉴权。`/v1/models` 除基础模型外还会列出已加载的决策头名称。
@@ -29,7 +29,7 @@ niq serve -m models/qwen4-35b-a3b --host 0.0.0.0 --port 8091 --model-id qwen4-35
 启动时指定决策头根目录（每个子目录是一个命名头，**目录名即请求中的 `model` 名称**）：
 
 ```bash
-niq serve -m models/qwen4-35b-a3b --decision-head-dir models/decision-heads
+niq serve -m models/qwen4-35b-a3b  # 自动加载 models/qwen4-35b-a3b/decision-heads
 ```
 
 头目录格式：
@@ -46,7 +46,7 @@ niq serve -m models/qwen4-35b-a3b --decision-head-dir models/decision-heads
     "base_model": "Qwen/Qwen4-35B-A3B"
   }
   ```
-  当 `--decision-head-dir` 显式传入但目录不存在、为空、头文件损坏、维度/温度不合法或 `model_fingerprint` 非空且与当前模型不符时，`serve` 启动直接报错退出。未配置 `--decision-head-dir` 时调用 `/v1/systemone` 返回 HTTP 503。
+  当 `--decision-head-dir` 显式传入但目录不存在、为空、头文件损坏、维度/温度不合法或 `model_fingerprint` 非空且与当前模型不符时，`serve` 启动直接报错退出。未指定 `--decision-head-dir` 时会自动探测 `<模型目录>/decision-heads` 子目录：存在即自动加载，不存在则不启用决策头（此时调用 `/v1/systemone` 返回 HTTP 503）。
 
 ### 槽位与题型规则
 
@@ -141,7 +141,7 @@ curl http://127.0.0.1:8091/v1/chat/completions \
 | `--kv-pool-gb` | `0`（自动） | 共享分页 KV 池显存预算（GB）；池过小或剩余显存导致专家槽不足时启动报错 |
 | `--kv-cache-dir` | `~/.cache/nihility-iq/kv` | SSD 快照目录（遵循 `XDG_CACHE_HOME`，建议放 SSD 而非 `/tmp`） |
 | `--kv-cache-gb` | `32.0` | SSD 快照磁盘预算（GB），超出按 LRU 淘汰未引用文件；设 `0` 关闭 SSD 快照 |
-| `--decision-head-dir` | 未配置 | SystemOne 决策头根目录（子目录名作为 `model` 名） |
+| `--decision-head-dir` | 自动探测 `<模型目录>/decision-heads` | SystemOne 决策头根目录（子目录名作为 `model` 名） |
 | `--decision-log-dir` | 未开启 | 决策飞轮记录目录（记录 hidden、图像与预测元数据，配合人工复核离线重训） |
 
 ## 前缀缓存与多模态复用

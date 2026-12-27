@@ -239,7 +239,7 @@ pub(super) async fn system_one(
         if heads.is_empty() {
             return err_resp(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "未加载决策头，请通过 --decision-head-dir 配置",
+                "未加载决策头（模型目录需包含 decision-heads 子目录，或通过 --decision-head-dir 指定）",
                 "server_error",
             );
         }

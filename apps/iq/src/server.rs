@@ -111,7 +111,13 @@ fn auth_guard(state: &AppState, headers: &HeaderMap) -> Option<Response> {
 ///
 /// # Errors
 /// 端口绑定失败或服务异常退出时返回错误。
-pub async fn run_server(opts: ServeOptions) -> Result<(), String> {
+pub async fn run_server(mut opts: ServeOptions) -> Result<(), String> {
+    if opts.decision_head_dir.is_none() {
+        let builtin = opts.model_path.join("decision-heads");
+        if builtin.is_dir() {
+            opts.decision_head_dir = Some(builtin);
+        }
+    }
     let model_fp = compute_model_fingerprint(&opts.model_path).map_err(|e| e.message)?;
     let mut head_list = Vec::new();
     if let Some(dir) = &opts.decision_head_dir {

@@ -133,7 +133,7 @@ enum Command {
         /// KV 快照磁盘预算（GB，0 关闭）
         #[arg(long, default_value_t = 32.0)]
         kv_cache_gb: f64,
-        /// 决策头目录
+        /// 决策头目录（默认自动探测模型目录下 decision-heads）
         #[arg(long)]
         decision_head_dir: Option<PathBuf>,
         /// 飞轮记录目录

@@ -9,7 +9,7 @@
 - **长上下文与确定性**：默认 40k 上下文，32k 非重复文本重复全量 prefill 贪心输出逐字节一致。
 - **多模态与 OpenAI 兼容**：支持单图/多图输入、图像特征与前缀缓存（按图像内容哈希防串缓存）与思考模式，提供兼容 OpenAI 的 HTTP/SSE 接口（支持 Bearer Token 鉴权、Function Calling 工具调用）。
 - **词级 JSON Schema 约束与共享前缀**：`engine` 库支持 `EngineJobSpec.json_schema` 词级约束解码与跨决策/生成任务的 `state_prefix_len` 共享前缀快照复用。
-- **SystemOne 概率决策**：冻结主干一次 prefill + 极轻 CPU 线性头输出 `noul`/`choice`/`score` 校准概率（兼容 TypeSafe `/v1/systemone` 接口格式），支持多命名头；配置 `--decision-head-dir` 启用。
+- **SystemOne 概率决策**：冻结主干一次 prefill + 极轻 CPU 线性头输出 `noul`/`choice`/`score` 校准概率（兼容 TypeSafe `/v1/systemone` 接口格式），支持多命名头；模型目录内置 `decision-heads/` 子目录时 `serve` 默认自动加载（也可用 `--decision-head-dir` 显式覆盖）。
 
 ## 仓库结构
 

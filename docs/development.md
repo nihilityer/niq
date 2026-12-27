@@ -201,7 +201,7 @@ PYTHONPATH=~/.cache/niq-offline-pylib python3 tools/decision/train_head_numpy.py
 
 - `train_head_numpy.py` 会跑超参网格（`--lrs`/`--wds`/`--lambdas`/`--w-rps` 可调），按 `val` 宏平均硬标签 CE 选最佳头与早停，在 `calibration` 上用硬标签拟合三题型温度 `T`（黄金分割搜索），最后只在 `test` 上跑一次盲测，输出 `report.json` 与 `temperatures.json`。
 - 模型指纹在 `--model-fingerprint` 绑定后，niq 加载头时会核对模型目录指纹，换权重后头不匹配会直接报错。
-- 部署到本机：把 `<NAS>/heads/systemone-general/` 的 `head.safetensors` 和 `config.json` 复制到本机 `models/decision-heads/systemone-general/`，`niq serve --decision-head-dir models/decision-heads` 启动即可（目录名即接口 `model` 名）。
+- 部署到本机：把 `<NAS>/heads/systemone-general/` 的 `head.safetensors` 和 `config.json` 复制到模型目录内 `models/qwen4-35b-a3b/decision-heads/systemone-general/`，`niq serve -m models/qwen4-35b-a3b` 启动即自动加载（目录名 `systemone-general` 即接口 `model` 名，也可用 `--decision-head-dir` 指定其它目录）。
 - 有 `--teacher-jsonl`（如自蒸馏产出的软标签）时传给 `--teacher-jsonl` 并配 `--lambdas 0.0,0.3,0.5` 自动由 `val` 指标选择混合比例。
 - 已有头评估：`--eval-only-head <头目录>` 跳过训练，直接在 `--cache` 指定的 INT6 hidden 上输出各指标（可用于验证跨主干/跨版本迁移）。
 - 若还跑了公开扩容数据集的 hidden（例如 `<NAS>/int6_hidden/expanded_ext_train`），训练时用扩容 pack 作为 `--pack` 并把三个缓存目录逗号分隔一起传入（脚本按 `sample_id` 自动合并去重、按记录 `split` 分组）：
