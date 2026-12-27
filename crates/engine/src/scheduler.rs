@@ -6,7 +6,7 @@ mod job;
 mod restore;
 
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use job::{Job, JobPhase};
 
@@ -19,6 +19,8 @@ use crate::qwen4::{MmPrefillData, Qwen4Model};
 use crate::tokenizer::Tokenizer;
 
 pub use job::SpecialIds;
+
+const PREFILL_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Scheduler {
     jobs: Vec<Job>,
@@ -132,6 +134,7 @@ impl Scheduler {
             out: spec.out,
             phase: JobPhase::Pending,
             slot: 0,
+            prefill_stall_since: None,
             cached_prefix: 0,
             prefill_ms: 0.0,
             decode_ms: 0.0,
@@ -374,8 +377,18 @@ impl Scheduler {
                 let need_new = pages_next.saturating_sub(pages_now) + 1;
                 let emergency = self.b_decode == 0;
                 if model.pool_available(emergency) < need_new {
-                    continue;
+                    self.reclaim_idle_resident_slots(model)?;
+                    if model.pool_available(emergency) < need_new {
+                        let since = self.jobs[idx]
+                            .prefill_stall_since
+                            .get_or_insert_with(Instant::now);
+                        if since.elapsed() >= PREFILL_STALL_TIMEOUT {
+                            self.jobs[idx].error = Some("KV 页不足，prefill 等待超时".to_owned());
+                        }
+                        continue;
+                    }
                 }
+                self.jobs[idx].prefill_stall_since = None;
                 let chunk_tokens = self.jobs[idx].prompt[start..start + count].to_vec();
                 let mm_view = self.jobs[idx].mm.as_ref().map(|m| MmPrefillData {
                     features: &m.features,
@@ -422,6 +435,19 @@ impl Scheduler {
             if !progressed || spent >= budget {
                 break;
             }
+        }
+        Ok(())
+    }
+
+    fn reclaim_idle_resident_slots(&mut self, model: &mut Qwen4Model) -> Result<(), EngineError> {
+        for s in 0..model.max_batch {
+            if self.slot_jobs.get(s).copied().flatten().is_some() {
+                continue;
+            }
+            if model.slot_meta[s].page_ids.is_empty() && model.slot_meta[s].history.is_empty() {
+                continue;
+            }
+            model.release_and_clear_slot(s)?;
         }
         Ok(())
     }

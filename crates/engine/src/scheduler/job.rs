@@ -83,6 +83,9 @@ impl RowOutputState {
         tok: &Tokenizer,
         out: &mpsc::Sender<EngineEvent>,
     ) -> Result<Option<FinishReason>, crate::error::EngineError> {
+        if logits.is_empty() || logits.iter().any(|v| !v.is_finite()) {
+            return Err(crate::error::EngineError::new("logits 为空或含非有限值"));
+        }
         if let Some(g) = self.grammar.as_mut() {
             let mask = g
                 .compute_mask()
@@ -199,6 +202,7 @@ pub struct Job {
     pub out: mpsc::Sender<EngineEvent>,
     pub phase: JobPhase,
     pub slot: usize,
+    pub prefill_stall_since: Option<std::time::Instant>,
     pub cached_prefix: usize,
     pub prefill_ms: f64,
     pub decode_ms: f64,

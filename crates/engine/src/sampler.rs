@@ -61,7 +61,17 @@ impl Sampler {
         if logits.is_empty() {
             return 0;
         }
-        if self.params.temperature <= 1e-6 {
+        let clean: Vec<f32>;
+        let logits = if logits.iter().all(|v| v.is_finite()) {
+            logits
+        } else {
+            clean = logits
+                .iter()
+                .map(|&v| if v.is_finite() { v } else { f32::NEG_INFINITY })
+                .collect();
+            clean.as_slice()
+        };
+        if !self.params.temperature.is_finite() || self.params.temperature <= 1e-6 {
             let mut best = 0usize;
             for (i, &v) in logits.iter().enumerate() {
                 if v > logits[best] {
@@ -89,6 +99,9 @@ impl Sampler {
         let mx = cand.first().map_or(0.0, |c| c.1);
         let mut probs: Vec<(usize, f32)> = cand.iter().map(|&(i, l)| (i, (l - mx).exp())).collect();
         let total: f32 = probs.iter().map(|p| p.1).sum();
+        if !total.is_finite() || total <= 0.0 {
+            return u32::try_from(cand.first().map_or(0, |c| c.0)).unwrap_or(0);
+        }
         for p in &mut probs {
             p.1 /= total;
         }
@@ -110,8 +123,8 @@ impl Sampler {
             probs.truncate(keep.max(1));
         }
         let renorm: f32 = probs.iter().map(|p| p.1).sum();
-        if renorm <= 0.0 {
-            let id = probs.first().map_or(0, |p| p.0);
+        if !renorm.is_finite() || renorm <= 0.0 {
+            let id = cand.first().map_or(0, |c| c.0);
             return u32::try_from(id).unwrap_or(0);
         }
         let u = self.next_f32() * renorm;
@@ -134,12 +147,15 @@ impl Sampler {
             .iter()
             .filter_map(|&t| usize::try_from(t).ok())
             .filter(|&i| i < logits.len())
-            .map(|i| (i, logits[i]))
+            .map(|i| {
+                let l = logits[i];
+                (i, if l.is_finite() { l } else { f32::NEG_INFINITY })
+            })
             .collect();
         if cand.is_empty() {
             return 0;
         }
-        if self.params.temperature <= 1e-6 {
+        if !self.params.temperature.is_finite() || self.params.temperature <= 1e-6 {
             let mut best = 0usize;
             for k in 1..cand.len() {
                 if cand[k].1 > cand[best].1 {
@@ -162,6 +178,9 @@ impl Sampler {
         let mx = cand.first().map_or(0.0, |c| c.1);
         let mut probs: Vec<(usize, f32)> = cand.iter().map(|&(i, l)| (i, (l - mx).exp())).collect();
         let total: f32 = probs.iter().map(|p| p.1).sum();
+        if !total.is_finite() || total <= 0.0 {
+            return u32::try_from(cand.first().map_or(0, |c| c.0)).unwrap_or(0);
+        }
         for p in &mut probs {
             p.1 /= total;
         }
@@ -183,8 +202,8 @@ impl Sampler {
             probs.truncate(keep.max(1));
         }
         let renorm: f32 = probs.iter().map(|p| p.1).sum();
-        if renorm <= 0.0 {
-            return probs.first().map_or(0, |p| u32::try_from(p.0).unwrap_or(0));
+        if !renorm.is_finite() || renorm <= 0.0 {
+            return cand.first().map_or(0, |c| u32::try_from(c.0).unwrap_or(0));
         }
         let u = self.next_f32() * renorm;
         let mut acc = 0.0;
