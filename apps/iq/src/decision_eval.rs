@@ -98,6 +98,8 @@ fn run_batch_hidden(
             stop: Vec::new(),
             cancel,
             out: tx,
+            state_prefix_len: None,
+            json_schema: None,
         })?;
         pending.push((rx, None, None));
     }

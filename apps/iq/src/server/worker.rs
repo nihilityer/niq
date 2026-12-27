@@ -20,7 +20,7 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
-use super::flywheel_log::FlywheelLogger;
+use nihility_iq_engine::flywheel::FlywheelLogger;
 
 /// 服务指标快照。
 #[derive(Debug, Clone, Default, Serialize)]
@@ -67,7 +67,7 @@ struct DecSink {
     reply: Option<oneshot::Sender<Result<DecisionHttpResult, DecisionFail>>>,
     answer: Option<DecisionAnswer>,
     hidden: Option<Vec<f32>>,
-    log_ctx: Option<super::flywheel_log::PendingLog>,
+    log_ctx: Option<nihility_iq_engine::flywheel::PendingLog>,
 }
 
 enum JobSink {

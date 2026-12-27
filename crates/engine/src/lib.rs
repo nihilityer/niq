@@ -5,6 +5,8 @@ pub mod config;
 pub mod decision;
 pub mod engine;
 pub mod error;
+pub mod flywheel;
+pub mod grammar;
 
 pub mod sampler;
 mod scheduler;

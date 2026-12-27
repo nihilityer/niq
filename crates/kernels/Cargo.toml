@@ -4,7 +4,9 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-readme.workspace = true
+readme = "README.md"
+repository.workspace = true
+description = "Intel DG2 预编译 XMX/ESIMD 内核资产与算子启动封装"
 
 [dependencies]
 nihility-iq-ze.workspace = true

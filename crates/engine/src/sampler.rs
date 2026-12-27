@@ -127,4 +127,76 @@ impl Sampler {
             .and_then(|p| u32::try_from(p.0).ok())
             .unwrap_or(0)
     }
+
+    /// 在约束允许的 token 集合内采样。
+    pub fn sample_allowed(&mut self, logits: &[f32], allowed: &[u32]) -> u32 {
+        let mut cand: Vec<(usize, f32)> = allowed
+            .iter()
+            .filter_map(|&t| usize::try_from(t).ok())
+            .filter(|&i| i < logits.len())
+            .map(|i| (i, logits[i]))
+            .collect();
+        if cand.is_empty() {
+            return 0;
+        }
+        if self.params.temperature <= 1e-6 {
+            let mut best = 0usize;
+            for k in 1..cand.len() {
+                if cand[k].1 > cand[best].1 {
+                    best = k;
+                }
+            }
+            let id = u32::try_from(cand[best].0).unwrap_or(0);
+            return id;
+        }
+        for c in &mut cand {
+            c.1 /= self.params.temperature;
+        }
+        cand.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+        let top_n = if self.params.top_k == 0 {
+            2048.min(cand.len())
+        } else {
+            self.params.top_k.min(cand.len())
+        };
+        cand.truncate(top_n);
+        let mx = cand.first().map_or(0.0, |c| c.1);
+        let mut probs: Vec<(usize, f32)> = cand.iter().map(|&(i, l)| (i, (l - mx).exp())).collect();
+        let total: f32 = probs.iter().map(|p| p.1).sum();
+        for p in &mut probs {
+            p.1 /= total;
+        }
+        let max_p = probs.first().map_or(0.0, |p| p.1);
+        if self.params.min_p > 0.0 {
+            let thresh = max_p * self.params.min_p;
+            probs.retain(|p| p.1 >= thresh);
+        }
+        if self.params.top_p < 1.0 {
+            let mut cum = 0.0;
+            let mut keep = 0usize;
+            for p in &probs {
+                cum += p.1;
+                keep += 1;
+                if cum >= self.params.top_p {
+                    break;
+                }
+            }
+            probs.truncate(keep.max(1));
+        }
+        let renorm: f32 = probs.iter().map(|p| p.1).sum();
+        if renorm <= 0.0 {
+            return probs.first().map_or(0, |p| u32::try_from(p.0).unwrap_or(0));
+        }
+        let u = self.next_f32() * renorm;
+        let mut acc = 0.0;
+        for &(id, p) in &probs {
+            acc += p;
+            if u <= acc {
+                return u32::try_from(id).unwrap_or(0);
+            }
+        }
+        probs
+            .last()
+            .and_then(|p| u32::try_from(p.0).ok())
+            .unwrap_or(0)
+    }
 }

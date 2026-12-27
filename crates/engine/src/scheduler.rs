@@ -32,6 +32,7 @@ pub struct Scheduler {
     decode_busy_ms: f64,
     gpu_hit_tokens: u64,
     ssd_hit_tokens: u64,
+    grammar_env: Option<crate::grammar::GrammarEnv>,
 }
 
 impl std::fmt::Debug for Scheduler {
@@ -57,6 +58,7 @@ impl Scheduler {
             decode_busy_ms: 0.0,
             gpu_hit_tokens: 0,
             ssd_hit_tokens: 0,
+            grammar_env: None,
         }
     }
 
@@ -64,7 +66,25 @@ impl Scheduler {
         !self.jobs.is_empty()
     }
 
-    pub fn enqueue(&mut self, spec: EngineJobSpec, heads: &[Arc<DecisionHead>]) -> u64 {
+    pub fn set_grammar_env(&mut self, env: crate::grammar::GrammarEnv) {
+        self.grammar_env = Some(env);
+    }
+
+    pub fn enqueue(
+        &mut self,
+        spec: EngineJobSpec,
+        heads: &[Arc<DecisionHead>],
+    ) -> Result<u64, EngineError> {
+        let grammar_parser = match &spec.json_schema {
+            Some(sch) => {
+                let env = self
+                    .grammar_env
+                    .as_ref()
+                    .ok_or_else(|| EngineError::new("约束环境未初始化"))?;
+                Some(env.parser_for(sch)?)
+            }
+            None => None,
+        };
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         let seed = self.seed.wrapping_add(id);
@@ -77,22 +97,26 @@ impl Scheduler {
             spec.max_new,
             self.ids,
         );
-        let (decision_head, prefix_ckpt_len) = match &spec.kind {
-            crate::engine::JobKind::Generate => (None, 0),
+        let mut state = state;
+        if let Some(gp) = grammar_parser {
+            state.set_grammar(gp);
+        }
+        let decision_head = match &spec.kind {
+            crate::engine::JobKind::Generate => None,
             crate::engine::JobKind::Decision(dspec) => {
-                let head = if dspec.export_hidden {
+                if dspec.export_hidden {
                     None
                 } else {
                     heads.get(dspec.head_idx).cloned()
-                };
-                let plen = if dspec.export_hidden {
-                    0
-                } else {
-                    let raw = dspec.state_prefix_len.unwrap_or(0);
-                    (raw / 64) * 64
-                };
-                (head, plen)
+                }
             }
+        };
+        let prefix_ckpt_len = if matches!(&spec.kind, crate::engine::JobKind::Decision(d) if d.export_hidden)
+        {
+            0
+        } else {
+            let raw = spec.state_prefix_len.unwrap_or(0);
+            (raw / 64) * 64
         };
         self.jobs.push(Job {
             id,
@@ -115,7 +139,7 @@ impl Scheduler {
             error: None,
             state,
         });
-        id
+        Ok(id)
     }
 
     pub fn clear(&mut self) {
@@ -176,6 +200,7 @@ impl Scheduler {
                 break;
             };
             let job = &mut self.jobs[idx];
+            let failed = job.error.is_some();
             if let Some(msg) = job.error.take() {
                 drop(job.out.send(EngineEvent::Failed { message: msg }));
             } else {
@@ -185,7 +210,11 @@ impl Scheduler {
             }
             if self.slot_jobs.iter().flatten().any(|&jid| jid == id) {
                 let slot = job.slot;
-                if job.error.is_none() && job.kind.is_generate() && model.slot_pos(slot) >= 16 {
+                if !failed
+                    && job.prefix_ckpt_len == 0
+                    && job.kind.is_generate()
+                    && model.slot_pos(slot) >= 16
+                {
                     let _ = model.save_full_snapshot(slot)?;
                 }
                 self.detach_slot(model, slot)?;
@@ -329,8 +358,7 @@ impl Scheduler {
                     continue;
                 }
                 let is_gen = self.jobs[idx].kind.is_generate();
-                let want_prefix = !is_gen
-                    && model.snap_enabled()
+                let want_prefix = model.snap_enabled()
                     && self.jobs[idx].prefix_ckpt_len.is_multiple_of(64)
                     && self.jobs[idx].prefix_ckpt_len > start
                     && self.jobs[idx].prefix_ckpt_len < prompt_len
@@ -432,8 +460,11 @@ impl Scheduler {
             let Some(lg) = model.slot_last_logits(s) else {
                 return Err(EngineError::new("解码缺少行 logits"));
             };
-            let j = &mut self.jobs[idx];
-            j.finish = j.state.consume_logits(lg, tok, &j.out);
+            let out = self.jobs[idx].out.clone();
+            match self.jobs[idx].state.consume_logits(lg, tok, &out) {
+                Ok(f) => self.jobs[idx].finish = f,
+                Err(e) => self.jobs[idx].error = Some(e.message),
+            }
         }
         self.mark_ctx_overflow(model);
         self.reap_finished(model)?;

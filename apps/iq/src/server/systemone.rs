@@ -18,9 +18,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
 
-use super::flywheel_log::{PendingLog, criteria_to_dataset_json};
 use super::job_types::{DecisionHttpJob, WorkerJob};
 use super::{AppState, auth_guard, err_resp, systemone_body};
+use nihility_iq_engine::flywheel::{PendingLog, criteria_to_dataset_json};
 use std::collections::HashMap;
 
 const MAX_QUESTIONS_PER_REQ: usize = 256;
@@ -323,11 +323,11 @@ pub(super) async fn system_one(
                 choice_keys: dp.choice_keys(),
                 levels: dp.score_levels().to_vec(),
                 export_hidden: false,
-                state_prefix_len: Some(0),
             },
             cancel: Arc::clone(&cancel),
             reply: tx,
             log_ctx,
+            state_prefix_text: Some(dp.state_prefix_text(images.len())),
         };
         let send_res = state
             .jobs

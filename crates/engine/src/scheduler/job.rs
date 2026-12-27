@@ -34,6 +34,7 @@ pub struct RowOutputState {
     decoder: StreamDecoder,
     content_all: String,
     in_think: bool,
+    grammar: Option<llguidance::TokenParser>,
     pub completion_tokens: usize,
     pub pending_next: u32,
     max_new: usize,
@@ -63,6 +64,7 @@ impl RowOutputState {
             decoder: StreamDecoder::new(),
             content_all: String::new(),
             in_think: last_prompt_tok == ids.think_start,
+            grammar: None,
             completion_tokens: 0,
             pending_next: 0,
             max_new: max_new.max(1),
@@ -71,14 +73,37 @@ impl RowOutputState {
         }
     }
 
+    pub fn set_grammar(&mut self, parser: llguidance::TokenParser) {
+        self.grammar = Some(parser);
+    }
+
     pub fn consume_logits(
         &mut self,
         logits: &[f32],
         tok: &Tokenizer,
         out: &mpsc::Sender<EngineEvent>,
-    ) -> Option<FinishReason> {
-        self.pending_next = self.sampler.sample(logits);
-        self.process_pending(tok, out)
+    ) -> Result<Option<FinishReason>, crate::error::EngineError> {
+        if let Some(g) = self.grammar.as_mut() {
+            let mask = g
+                .compute_mask()
+                .map_err(|e| crate::error::EngineError::new(format!("约束掩码失败: {e}")))?;
+            let mut allowed = Vec::with_capacity(4096);
+            mask.iter_set_entries(|i| {
+                if let Ok(t) = u32::try_from(i) {
+                    allowed.push(t);
+                }
+            });
+            if allowed.is_empty() {
+                return Err(crate::error::EngineError::new("约束掩码为空"));
+            }
+            let t = self.sampler.sample_allowed(logits, &allowed);
+            g.consume_token(t)
+                .map_err(|e| crate::error::EngineError::new(format!("约束推进失败: {e}")))?;
+            self.pending_next = t;
+        } else {
+            self.pending_next = self.sampler.sample(logits);
+        }
+        Ok(self.process_pending(tok, out))
     }
 
     fn emit_text(&self, out: &mpsc::Sender<EngineEvent>, text: String, reasoning: bool) -> bool {

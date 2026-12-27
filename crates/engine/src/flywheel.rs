@@ -1,6 +1,6 @@
 //! 飞轮日志记录器。
 
-use nihility_iq_engine::decision::{DecisionAnswer, JVal, python_json_dumps};
+use crate::decision::{DecisionAnswer, JVal, python_json_dumps};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -39,7 +39,7 @@ struct LogItem {
 }
 
 /// 日志器句柄。
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct FlywheelLogger {
     tx: SyncSender<LogItem>,
     dropped: Arc<AtomicU64>,

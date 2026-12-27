@@ -1,9 +1,9 @@
 //! 通道消息类型。
 
-use super::flywheel_log::PendingLog;
 use super::stream::DeltaMsg;
 use nihility_iq_engine::chat::{Message, TemplateOptions};
 use nihility_iq_engine::decision::{DecisionAnswer, DecisionJobSpec};
+use nihility_iq_engine::flywheel::PendingLog;
 use nihility_iq_engine::sampler::SampleParams;
 use nihility_iq_engine::vision::ImageInput;
 use std::sync::Arc;
@@ -66,6 +66,8 @@ pub struct DecisionHttpJob {
     pub reply: oneshot::Sender<Result<DecisionHttpResult, DecisionFail>>,
     /// 飞轮记录上下文
     pub log_ctx: Option<PendingLog>,
+    /// 共享状态前缀文本
+    pub state_prefix_text: Option<String>,
 }
 
 /// 热重载后的头信息。

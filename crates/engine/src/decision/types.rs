@@ -44,8 +44,6 @@ pub struct DecisionJobSpec {
     pub levels: Vec<JVal>,
     /// 仅导出 hidden
     pub export_hidden: bool,
-    /// state 前缀长
-    pub state_prefix_len: Option<usize>,
 }
 
 impl DecisionJobSpec {
@@ -59,7 +57,6 @@ impl DecisionJobSpec {
             choice_keys: Vec::new(),
             levels: Vec::new(),
             export_hidden: true,
-            state_prefix_len: None,
         }
     }
 }

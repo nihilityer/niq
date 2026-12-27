@@ -8,6 +8,7 @@
 - **并发连续批处理与 KV 复用**：`--max-batch`（默认 4）路批解码与分块 prefill 交错；共享分页 KV 池 + GPU 热页 / SSD KV+GDN 快照两级前缀复用（`serve` 默认 32GB SSD 预算）。A770 实测单流 8k prefill 约 2,729 tok/s、decode 约 37.5 tok/s，4 路并发聚合 decode 约 85 tok/s。
 - **长上下文与确定性**：默认 40k 上下文，32k 非重复文本重复全量 prefill 贪心输出逐字节一致。
 - **多模态与 OpenAI 兼容**：支持单图/多图输入、图像特征与前缀缓存（按图像内容哈希防串缓存）与思考模式，提供兼容 OpenAI 的 HTTP/SSE 接口（支持 Bearer Token 鉴权、Function Calling 工具调用）。
+- **词级 JSON Schema 约束与共享前缀**：`engine` 库支持 `EngineJobSpec.json_schema` 词级约束解码与跨决策/生成任务的 `state_prefix_len` 共享前缀快照复用。
 - **SystemOne 概率决策**：冻结主干一次 prefill + 极轻 CPU 线性头输出 `noul`/`choice`/`score` 校准概率（兼容 TypeSafe `/v1/systemone` 接口格式），支持多命名头；配置 `--decision-head-dir` 启用。
 
 ## 仓库结构
@@ -17,6 +18,24 @@
 - `crates/engine`：分词、chat 模板、safetensors 读取、Qwen4 前向、专家缓存与采样。
 - `apps/iq`：`niq` 命令行与 HTTP 服务。
 - `tools/`：权重转换脚本与内核导出工具（仅开发/构建期使用）。
+
+## 作为库使用与 crates 发布
+
+三个内核 crate 均可独立打包发布到 crates.io（不依赖 HTTP 服务层，可在其它 Rust 程序中直接嵌入调用）：
+
+- `nihility-iq-ze`：Level Zero 动态加载与安全 RAII 封装。
+- `nihility-iq-kernels`：内嵌 DG2 预编译内核资产与算子启动封装。
+- `nihility-iq-engine`：完整推理引擎库（`Engine::load` / `enqueue_job` / `DecisionHead` / `GrammarEnv` / `flywheel::FlywheelLogger`），外部程序通过 crate 依赖直接驱动模型前向、决策线性头、JSON Schema 约束生成与数据飞轮记录，前缀文本统一用 `decision::build_state_prefix_text` 构造并设置 `EngineJobSpec.state_prefix_len` 共享快照。
+
+首次发布需按依赖顺序逐个执行（`--registry crates-io` 用于绕过本地镜像源替换，需本机已配置 crates.io 发布令牌）：
+
+```bash
+cargo publish -p nihility-iq-ze --registry crates-io
+cargo publish -p nihility-iq-kernels --registry crates-io
+cargo publish -p nihility-iq-engine --registry crates-io
+```
+
+上层 crate 打包校验要求下层 crate 已在 crates.io 可解析，因此在下层未发布前对上层直接执行 `cargo package`（含 verify）会因 registry 中找不到内部依赖而失败，按上述顺序依次发布即可。
 
 ## 快速开始
 

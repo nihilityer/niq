@@ -1,6 +1,5 @@
 //! `OpenAI` 兼容 HTTP/SSE 服务。
 
-mod flywheel_log;
 mod job_types;
 mod options;
 mod respond;
@@ -121,7 +120,8 @@ pub async fn run_server(opts: ServeOptions) -> Result<(), String> {
     }
     let flywheel = match &opts.decision_log_dir {
         Some(d) => Some(
-            flywheel_log::FlywheelLogger::new(d).map_err(|e| format!("初始化飞轮记录失败: {e}"))?,
+            nihility_iq_engine::flywheel::FlywheelLogger::new(d)
+                .map_err(|e| format!("初始化飞轮记录失败: {e}"))?,
         ),
         None => None,
     };

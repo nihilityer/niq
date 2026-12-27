@@ -23,6 +23,20 @@ pub struct DecisionPrompt {
     active: Vec<usize>,
 }
 
+/// 构造统一状态前缀文本。
+#[must_use]
+pub fn build_state_prefix_text(state_text: &str, image_count: usize) -> String {
+    let vis_part = IMAGE_PLACEHOLDER.repeat(image_count);
+    let sep = if !vis_part.is_empty() && !state_text.is_empty() {
+        "\n"
+    } else {
+        ""
+    };
+    let combined = format!("{vis_part}{sep}{state_text}");
+    let state_body = combined.trim();
+    format!("[state]\n{state_body}\n[/state]")
+}
+
 fn pos_label_choice(idx: usize) -> String {
     const LETTERS: [char; 26] = [
         'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R',
@@ -160,16 +174,7 @@ impl DecisionPrompt {
     /// 前缀提示文本。
     #[must_use]
     pub fn state_prefix_text(&self, image_count: usize) -> String {
-        let vis_part = IMAGE_PLACEHOLDER.repeat(image_count);
-        let state_txt = &self.state_text;
-        let sep = if !vis_part.is_empty() && !state_txt.is_empty() {
-            "\n"
-        } else {
-            ""
-        };
-        let combined = format!("{vis_part}{sep}{state_txt}");
-        let state_body = combined.trim();
-        format!("[state]\n{state_body}\n[/state]")
+        build_state_prefix_text(&self.state_text, image_count)
     }
 
     fn suffix_text(&self) -> String {

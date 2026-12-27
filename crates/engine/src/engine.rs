@@ -130,6 +130,10 @@ pub struct EngineJobSpec {
     pub cancel: Arc<AtomicBool>,
     /// 事件输出通道
     pub out: mpsc::Sender<EngineEvent>,
+    /// 共享状态前缀长度
+    pub state_prefix_len: Option<usize>,
+    /// JSON Schema 约束
+    pub json_schema: Option<serde_json::Value>,
 }
 
 /// 推理引擎。
@@ -191,7 +195,13 @@ impl Engine {
             cfg.kv_cache_dir.clone(),
             cfg.kv_cache_gb,
         )?;
-        let sched = Scheduler::new(cfg.max_batch, cfg.seed, special_ids);
+        let grammar_env = crate::grammar::GrammarEnv::new(
+            &cfg.model_path,
+            [special_ids.eos, special_ids.pad, special_ids.eot],
+            tok.vocab_size(),
+        )?;
+        let mut sched = Scheduler::new(cfg.max_batch, cfg.seed, special_ids);
+        sched.set_grammar_env(grammar_env);
         Ok(Self {
             model,
             tok,
@@ -285,7 +295,7 @@ impl Engine {
                 self.model.model_max_ctx()
             )));
         }
-        Ok(self.sched.enqueue(spec, &self.decision_heads))
+        self.sched.enqueue(spec, &self.decision_heads)
     }
 
     /// 推进一轮调度。
@@ -342,6 +352,8 @@ impl Engine {
             stop: stop.to_vec(),
             cancel: Arc::clone(&cancel),
             out: tx,
+            state_prefix_len: None,
+            json_schema: None,
         };
         self.enqueue_job(spec)?;
         let mut summary: Option<GenSummary> = None;

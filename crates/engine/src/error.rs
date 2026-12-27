@@ -48,6 +48,7 @@ impl From<serde_json::Error> for EngineError {
 
 impl From<nihility_iq_ze::ZeError> for EngineError {
     fn from(value: nihility_iq_ze::ZeError) -> Self {
-        Self::with_source("Level Zero 错误", value)
+        let msg = format!("Level Zero 错误: {value}");
+        Self::with_source(msg, value)
     }
 }

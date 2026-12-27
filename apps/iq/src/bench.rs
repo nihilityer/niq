@@ -118,6 +118,8 @@ fn run_bench_batch(
             stop: Vec::new(),
             cancel,
             out: tx,
+            state_prefix_len: None,
+            json_schema: None,
         };
         engine.enqueue_job(spec)?;
         rxs.push(rx);

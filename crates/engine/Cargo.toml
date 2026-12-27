@@ -4,7 +4,9 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-readme.workspace = true
+readme = "README.md"
+repository.workspace = true
+description = "Qwen4 推理引擎：连续批调度、INT6 专家缓存、决策线性头与共享前缀约束生成"
 
 [dependencies]
 nihility-iq-ze.workspace = true
@@ -15,6 +17,7 @@ bytemuck.workspace = true
 fancy-regex.workspace = true
 half.workspace = true
 image.workspace = true
+llguidance.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

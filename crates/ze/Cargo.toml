@@ -4,7 +4,9 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-readme.workspace = true
+readme = "README.md"
+repository.workspace = true
+description = "Intel Level Zero FFI 动态加载与安全 RAII 封装（无 libsycl 依赖）"
 
 [dependencies]
 libloading.workspace = true

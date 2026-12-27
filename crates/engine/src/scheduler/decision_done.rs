@@ -24,9 +24,12 @@ impl Scheduler {
                     .ok_or_else(|| EngineError::new("任务完成缺少 logits"))?
                     .to_vec();
                 self.jobs[idx].phase = JobPhase::Decode;
-                let j = &mut self.jobs[idx];
-                j.finish = j.state.consume_logits(&lg, tok, &j.out);
-                j.mm = None;
+                let out = self.jobs[idx].out.clone();
+                match self.jobs[idx].state.consume_logits(&lg, tok, &out) {
+                    Ok(f) => self.jobs[idx].finish = f,
+                    Err(e) => self.jobs[idx].error = Some(e.message),
+                }
+                self.jobs[idx].mm = None;
             }
             JobKind::Decision(dspec) => {
                 self.finish_decision(model, idx, &dspec);

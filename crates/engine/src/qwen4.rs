@@ -50,6 +50,7 @@ use ple::PleStore;
 use scratch::PScratch;
 use slots::{SlotMeta, SlotStorage};
 use snap_store::KvSnapshotStore;
+pub use snap_store::SnapMatch;
 use weights::{ModelWeights, Uploader};
 
 /// 单步性能统计。

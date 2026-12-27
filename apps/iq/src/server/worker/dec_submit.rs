@@ -44,6 +44,8 @@ pub(super) fn submit_generate(engine: &mut Engine, job: GenerateJob, ctxs: &mut 
         stop,
         cancel: Arc::clone(&cancel),
         out: tx,
+        state_prefix_len: None,
+        json_schema: None,
     };
     match engine.enqueue_job(spec) {
         Ok(_) => ctxs.push(JobCtx {
@@ -81,7 +83,8 @@ pub(super) fn submit_decision(
     let DecisionHttpJob {
         prompt_text,
         images,
-        spec: mut dspec,
+        spec: dspec,
+        state_prefix_text,
         cancel,
         reply,
         log_ctx,
@@ -96,9 +99,11 @@ pub(super) fn submit_decision(
             return;
         }
     };
-    if dspec.state_prefix_len.is_some() {
-        dspec.state_prefix_len = exact_state_prefix_len(engine, &prompt_text, &prompt_ids);
-    }
+    let state_prefix_len = if state_prefix_text.is_some() {
+        exact_state_prefix_len(engine, &prompt_text, &prompt_ids)
+    } else {
+        None
+    };
     let (tx, rx) = mpsc::channel::<EngineEvent>();
     let spec = EngineJobSpec {
         kind: JobKind::Decision(dspec),
@@ -109,6 +114,8 @@ pub(super) fn submit_decision(
         stop: Vec::new(),
         cancel: Arc::clone(&cancel),
         out: tx,
+        state_prefix_len,
+        json_schema: None,
     };
     match engine.enqueue_job(spec) {
         Ok(_) => ctxs.push(JobCtx {
