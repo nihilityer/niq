@@ -119,7 +119,7 @@ def main():
         ("niq_vis_ln", "NiqVisLayerNorm", [8] * 4 + [4] * 3, 64),
         ("niq_vis_pos", "NiqVisAddPosEmbed", [8] * 4 + [4] * 2, 64),
         ("niq_vis_rope", "NiqVisQkvBiasRope", [8] * 4 + [4] * 4, 64),
-        ("niq_vis_sdpa", "NiqVisSdpa", [8, 8, 4, 4, 4, 4, 4], 64),
+        ("niq_vis_sdpa", "NiqVisSdpa", [8, 8, 4, 4, 4, 4, 4], 256),
         ("niq_moe_gu_int6", "NiqMoeGuInt6", [8] * 5 + [4] * 3, 64),
         ("niq_moe_down_int6", "NiqMoeDownInt6", [8] * 5 + [4] * 3, 64),
         ("niq_swiglu", "NiqSwiglu", [8, 8, 4, 4], 64),

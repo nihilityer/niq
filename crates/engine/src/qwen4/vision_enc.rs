@@ -296,7 +296,7 @@ impl VisionEncoder {
             self.kt_launch(
                 kt,
                 "niq_vis_sdpa",
-                p * VIS_HEADS,
+                ceil_div(p, 32) * VIS_HEADS,
                 &[
                     KArg::Ptr(qkv_rope.addr()),
                     KArg::Ptr(attn_out.addr()),
@@ -351,6 +351,7 @@ impl VisionEncoder {
                 self.mlp_dim,
                 0,
             )?;
+            self.list.exec_sync()?;
         }
 
         let n_tok = p / 4;

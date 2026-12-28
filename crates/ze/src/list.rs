@@ -5,8 +5,7 @@
 use super::buffers::ZeKernel;
 use super::error::ZeError;
 use super::ffi::{
-    GroupCount, Handle, ListDesc, ZE_COMMAND_LIST_FLAG_IN_ORDER, ZE_RESULT_SUCCESS,
-    ZE_STYPE_LIST_DESC, check,
+    GroupCount, Handle, ListDesc, ZE_COMMAND_LIST_FLAG_IN_ORDER, ZE_STYPE_LIST_DESC, check,
 };
 use super::runtime::{ZeContext, ZeInner, ZeQueue};
 use std::rc::Rc;
@@ -85,7 +84,7 @@ impl ZeList {
     /// 提交执行并同步等待完成，完成后重置列表。
     ///
     /// # Errors
-    /// 提交失败、队列无法排空或重置失败时返回错误。
+    /// 提交失败、队列同步失败或重置失败时返回错误。
     pub fn exec_sync(&self) -> Result<(), ZeError> {
         self.queue_ref.ensure_idle()?;
         if self.closed.get() {
@@ -93,22 +92,12 @@ impl ZeList {
         }
         self.close()?;
         let mut lh = self.handle;
-        self.queue_ref.mark_in_flight();
         let r = unsafe {
             (self.inner.api.queue_exec)(self.queue_ref.handle(), 1, &mut lh, std::ptr::null_mut())
         };
-        if r != ZE_RESULT_SUCCESS {
-            let err = ZeError::new(format!("常规列表提交 失败: 0x{r:08x}"));
-            return match self.queue_ref.ensure_idle().and_then(|()| self.reset()) {
-                Ok(()) => Err(err),
-                Err(e) => Err(ZeError::new(format!("{err}；恢复失败: {e}"))),
-            };
-        }
-        if let Err(e) = self.queue_ref.sync()
-            && let Err(e2) = self.queue_ref.ensure_idle()
-        {
-            return Err(ZeError::new(format!("{e}；后续排空失败: {e2}")));
-        }
+        check(r, "常规列表提交")?;
+        self.queue_ref.mark_in_flight();
+        self.queue_ref.sync()?;
         self.reset()
     }
 

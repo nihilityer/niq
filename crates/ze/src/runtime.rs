@@ -390,18 +390,17 @@ impl ZeQueue {
             .iter()
             .map(|h| std::ptr::with_exposed_provenance_mut::<std::ffi::c_void>(*h))
             .collect();
-        self.mark_in_flight();
-        unsafe {
-            check(
-                (self.inner.api.queue_exec)(
-                    self.handle,
-                    u32::try_from(hs.len()).map_err(|_| ZeError::new("列表数溢出"))?,
-                    hs.as_mut_ptr(),
-                    std::ptr::null_mut(),
-                ),
-                "zeCommandQueueExecuteCommandLists",
+        let r = unsafe {
+            (self.inner.api.queue_exec)(
+                self.handle,
+                u32::try_from(hs.len()).map_err(|_| ZeError::new("列表数溢出"))?,
+                hs.as_mut_ptr(),
+                std::ptr::null_mut(),
             )
-        }
+        };
+        check(r, "zeCommandQueueExecuteCommandLists")?;
+        self.mark_in_flight();
+        Ok(())
     }
 
     /// 等待队列空闲。
@@ -410,10 +409,11 @@ impl ZeQueue {
     /// 同步超时或驱动错误时返回错误。
     pub fn sync(&self) -> Result<(), ZeError> {
         let r = unsafe { (self.inner.api.queue_sync)(self.handle, SYNC_TIMEOUT_NS) };
-        if r == ZE_RESULT_SUCCESS {
-            self.in_flight.set(false);
+        if r != ZE_RESULT_SUCCESS {
+            return Err(ZeError::new(format!("队列同步失败: 0x{r:08x}")));
         }
-        check(r, "队列同步超时")
+        self.in_flight.set(false);
+        Ok(())
     }
 }
 

@@ -391,7 +391,7 @@ int main(int argc, char** argv) {
                         NiqVisAddPosEmbed{outb, bp, ip, fp, 4, 1152});
         q->parallel_for(sycl::nd_range<1>(sycl::range<1>(4 * 64), sycl::range<1>(64)),
                         NiqVisQkvBiasRope{bp, bp, ip, outb, 4, 1152, 72, 10000.0f});
-        q->parallel_for(sycl::nd_range<1>(sycl::range<1>(4 * 16 * 64), sycl::range<1>(64)),
+        q->parallel_for(sycl::nd_range<1>(sycl::range<1>(16 * 256), sycl::range<1>(256)),
                         NiqVisSdpa{bp, outb, 4, 1152, 16, 0.11785f, 72});
         q->parallel_for(sycl::nd_range<1>(sycl::range<1>(4 * 18 * 16), sycl::range<1>(16)),
                         NiqQsaPrefillPrepare{bp, bp, bp, outb, outb, outb, outb, ctrl_i32, nullptr, pt, 4, 16, 2, 256, 64, 4096, 9216, 10000000.0f, 1e-6f});

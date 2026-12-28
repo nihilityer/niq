@@ -1190,91 +1190,123 @@ struct NiqVisSdpa {
     float scale;
     int head_dim;
 
-    void operator()(sycl::nd_item<1> it) const {
-        auto qh = sycl::ext::oneapi::group_local_memory_for_overwrite<float[72]>(it.get_group());
-        auto kh = sycl::ext::oneapi::group_local_memory_for_overwrite<bf16[4608]>(it.get_group());
-        auto vh = sycl::ext::oneapi::group_local_memory_for_overwrite<bf16[4608]>(it.get_group());
-        auto sh = sycl::ext::oneapi::group_local_memory_for_overwrite<float[64]>(it.get_group());
-        auto mh = sycl::ext::oneapi::group_local_memory_for_overwrite<float[4]>(it.get_group());
-        float* q_sl = *qh;
-        bf16* k_sl = *kh;
-        bf16* v_sl = *vh;
-        float* sc = *sh;
-        float* meta = *mh;
+    [[sycl::reqd_sub_group_size(8)]] void operator()(sycl::nd_item<1> it) const {
+        constexpr int WG = 256;
+        constexpr int BK = 32;
+        constexpr int QROWS = 32;
+        constexpr int HD_MAX = 72;
+        auto kh = sycl::ext::oneapi::group_local_memory_for_overwrite<float[BK * HD_MAX]>(it.get_group());
+        auto vh = sycl::ext::oneapi::group_local_memory_for_overwrite<float[BK * HD_MAX]>(it.get_group());
+        auto sh = sycl::ext::oneapi::group_local_memory_for_overwrite<float[QROWS * BK]>(it.get_group());
+        auto mh = sycl::ext::oneapi::group_local_memory_for_overwrite<float[QROWS]>(it.get_group());
+        auto lh = sycl::ext::oneapi::group_local_memory_for_overwrite<float[QROWS]>(it.get_group());
+        float* k_sl = *kh;
+        float* v_sl = *vh;
+        float* sc_sl = *sh;
+        float* meta_m = *mh;
+        float* meta_l = *lh;
 
         const int gid = static_cast<int>(it.get_group(0));
-        const int total_g = P * num_heads;
-        if (gid >= total_g) return;
-        const int row = gid / num_heads;
-        const int h = gid - row * num_heads;
-        const int tid = static_cast<int>(it.get_local_id(0));
+        const int h = gid % num_heads;
+        const int qb = gid / num_heads;
+        const int q0 = qb * QROWS;
+        const int lid = static_cast<int>(it.get_local_id(0));
+        const int sg_id = lid >> 3;
+        const int lane = lid & 7;
+        const int row = q0 + sg_id;
         const int hd = head_dim;
         const int stride = 3 * dim;
-        const size_t q_off = static_cast<size_t>(row) * stride + static_cast<size_t>(h) * hd;
+        auto sg = it.get_sub_group();
 
-        for (int d = tid; d < hd; d += 64) q_sl[d] = static_cast<float>(qkv[q_off + d]);
-        if (tid == 0) { meta[0] = -1e30f; meta[1] = 0.0f; meta[2] = 1.0f; }
-        sycl::group_barrier(it.get_group());
-
-        const int d0 = tid;
-        const int d1 = tid + 64;
-        float o0 = 0.0f, o1 = 0.0f;
-        for (int t0 = 0; t0 < P; t0 += 64) {
-            for (int idx = tid; idx < 64 * hd; idx += 64) {
-                const int kk = idx / hd;
-                const int d = idx - kk * hd;
-                const int gt = t0 + kk;
-                const size_t base = static_cast<size_t>(gt) * stride + static_cast<size_t>(dim) + static_cast<size_t>(h) * hd + d;
-                const size_t vbase = base + static_cast<size_t>(dim);
-                k_sl[kk * hd + d] = (gt < P) ? qkv[base] : bf16(0.0f);
-                v_sl[kk * hd + d] = (gt < P) ? qkv[vbase] : bf16(0.0f);
+        float q_reg[9];
+        float o_reg[9];
+#pragma unroll
+        for (int i = 0; i < 9; ++i) {
+            const int d = lane * 9 + i;
+            if (row < P && d < hd) {
+                q_reg[i] = static_cast<float>(qkv[static_cast<size_t>(row) * stride + static_cast<size_t>(h) * hd + d]);
+            } else {
+                q_reg[i] = 0.0f;
             }
-            sycl::group_barrier(it.get_group());
-            if (tid < 64) {
-                float s = 0.0f;
-                if (t0 + tid < P) {
-                    const int kp = tid * hd;
-                    for (int d = 0; d < hd; ++d) s += q_sl[d] * static_cast<float>(k_sl[kp + d]);
-                    s *= scale;
-                } else {
-                    s = -1e30f;
-                }
-                sc[tid] = s;
-            }
-            sycl::group_barrier(it.get_group());
-            if (tid == 0) {
-                const int valid = (P - t0) < 64 ? (P - t0) : 64;
-                const float m_old = meta[0];
-                float m_new = m_old;
-                for (int j = 0; j < valid; ++j) if (sc[j] > m_new) m_new = sc[j];
-                const float alpha = sycl::exp(m_old - m_new);
-                float sum = 0.0f;
-                for (int j = 0; j < 64; ++j) {
-                    const float e = (j < valid) ? sycl::exp(sc[j] - m_new) : 0.0f;
-                    sc[j] = e;
-                    sum += e;
-                }
-                meta[1] = meta[1] * alpha + sum;
-                meta[0] = m_new;
-                meta[2] = alpha;
-            }
-            sycl::group_barrier(it.get_group());
-            const float alpha = meta[2];
-            float n0 = o0 * alpha, n1 = o1 * alpha;
-            for (int j = 0; j < 64; ++j) {
-                const float pj = sc[j];
-                const int vb = j * hd;
-                if (d0 < hd) n0 += pj * static_cast<float>(v_sl[vb + d0]);
-                if (d1 < hd) n1 += pj * static_cast<float>(v_sl[vb + d1]);
-            }
-            o0 = n0;
-            o1 = n1;
-            sycl::group_barrier(it.get_group());
+            o_reg[i] = 0.0f;
         }
-        const float l = meta[1];
-        bf16* dst = out + static_cast<size_t>(row) * dim + static_cast<size_t>(h) * hd;
-        if (d0 < hd) dst[d0] = bf16(o0 / l);
-        if (d1 < hd) dst[d1] = bf16(o1 / l);
+        if (lane == 0) {
+            meta_m[sg_id] = -1e30f;
+            meta_l[sg_id] = 0.0f;
+        }
+
+        for (int t0 = 0; t0 < P; t0 += BK) {
+            sycl::group_barrier(it.get_group());
+            for (int kk = 0; kk < BK; ++kk) {
+                const int gt = t0 + kk;
+                const size_t base = static_cast<size_t>(gt) * stride + static_cast<size_t>(dim) + static_cast<size_t>(h) * hd;
+                for (int d = lid; d < hd; d += WG) {
+                    k_sl[kk * HD_MAX + d] = (gt < P) ? static_cast<float>(qkv[base + d]) : 0.0f;
+                    v_sl[kk * HD_MAX + d] = (gt < P) ? static_cast<float>(qkv[base + dim + d]) : 0.0f;
+                }
+            }
+            sycl::group_barrier(it.get_group());
+
+            const int srow = sg_id * BK;
+            for (int kj = 0; kj < BK; ++kj) {
+                float acc = 0.0f;
+#pragma unroll
+                for (int i = 0; i < 9; ++i) {
+                    const int d = lane * 9 + i;
+                    if (d < hd) acc += q_reg[i] * k_sl[kj * HD_MAX + d];
+                }
+                const float s = sycl::reduce_over_group(sg, acc, sycl::plus<float>()) * scale;
+                if (lane == 0) sc_sl[srow + kj] = (t0 + kj < P) ? s : -1e30f;
+            }
+            sycl::group_barrier(it.get_group());
+
+            float m_tile = -1e30f;
+#pragma unroll
+            for (int t = 0; t < BK / 8; ++t) {
+                const float sv = sc_sl[srow + lane + t * 8];
+                if (sv > m_tile) m_tile = sv;
+            }
+            const float m_max = sycl::reduce_over_group(sg, m_tile, sycl::maximum<float>());
+            const float m_old = meta_m[sg_id];
+            const float m_new = m_max > m_old ? m_max : m_old;
+            float l_loc = 0.0f;
+#pragma unroll
+            for (int t = 0; t < BK / 8; ++t) {
+                const int kj = lane + t * 8;
+                const float p = (t0 + kj < P) ? sycl::exp(sc_sl[srow + kj] - m_new) : 0.0f;
+                sc_sl[srow + kj] = p;
+                l_loc += p;
+            }
+            const float l_sum = sycl::reduce_over_group(sg, l_loc, sycl::plus<float>());
+            const float alpha = sycl::exp(m_old - m_new);
+            if (lane == 0) {
+                meta_l[sg_id] = meta_l[sg_id] * alpha + l_sum;
+                meta_m[sg_id] = m_new;
+            }
+            sycl::group_barrier(it.get_group());
+
+#pragma unroll
+            for (int i = 0; i < 9; ++i) o_reg[i] *= alpha;
+            for (int kj = 0; kj < BK; ++kj) {
+                const float pj = sc_sl[srow + kj];
+#pragma unroll
+                for (int i = 0; i < 9; ++i) {
+                    const int d = lane * 9 + i;
+                    if (d < hd) o_reg[i] += pj * v_sl[kj * HD_MAX + d];
+                }
+            }
+        }
+
+        const float l_final = meta_l[sg_id];
+        const float inv_l = l_final > 0.0f ? 1.0f / l_final : 0.0f;
+        if (row < P) {
+            bf16* dst = out + static_cast<size_t>(row) * dim + static_cast<size_t>(h) * hd;
+#pragma unroll
+            for (int i = 0; i < 9; ++i) {
+                const int d = lane * 9 + i;
+                if (d < hd) dst[d] = bf16(o_reg[i] * inv_l);
+            }
+        }
     }
 };
 } // namespace niq
