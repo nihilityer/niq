@@ -5,7 +5,8 @@
 use super::buffers::ZeKernel;
 use super::error::ZeError;
 use super::ffi::{
-    GroupCount, Handle, ListDesc, ZE_COMMAND_LIST_FLAG_IN_ORDER, ZE_STYPE_LIST_DESC, check,
+    GroupCount, Handle, ListDesc, ZE_COMMAND_LIST_FLAG_IN_ORDER, ZE_RESULT_SUCCESS,
+    ZE_STYPE_LIST_DESC, check,
 };
 use super::runtime::{ZeContext, ZeInner, ZeQueue};
 use std::rc::Rc;
@@ -84,23 +85,38 @@ impl ZeList {
     /// 提交执行并同步等待完成，完成后重置列表。
     ///
     /// # Errors
-    /// 提交、同步或重置失败时返回错误。
+    /// 提交失败、队列无法排空或重置失败时返回错误。
     pub fn exec_sync(&self) -> Result<(), ZeError> {
+        self.queue_ref.ensure_idle()?;
+        if self.closed.get() {
+            self.reset()?;
+        }
         self.close()?;
         let mut lh = self.handle;
-        unsafe {
-            check(
-                (self.inner.api.queue_exec)(
-                    self.queue_ref.handle(),
-                    1,
-                    &mut lh,
-                    std::ptr::null_mut(),
-                ),
-                "常规列表提交",
-            )?;
+        self.queue_ref.mark_in_flight();
+        let r = unsafe {
+            (self.inner.api.queue_exec)(self.queue_ref.handle(), 1, &mut lh, std::ptr::null_mut())
+        };
+        if r != ZE_RESULT_SUCCESS {
+            let err = ZeError::new(format!("常规列表提交 失败: 0x{r:08x}"));
+            return match self.queue_ref.ensure_idle().and_then(|()| self.reset()) {
+                Ok(()) => Err(err),
+                Err(e) => Err(ZeError::new(format!("{err}；恢复失败: {e}"))),
+            };
         }
-        self.queue_ref.sync()?;
+        if let Err(e) = self.queue_ref.sync()
+            && let Err(e2) = self.queue_ref.ensure_idle()
+        {
+            return Err(ZeError::new(format!("{e}；后续排空失败: {e2}")));
+        }
         self.reset()
+    }
+
+    pub(crate) fn ensure_recording(&self) -> Result<(), ZeError> {
+        if self.closed.get() {
+            return Err(ZeError::new("命令列表未处于录制状态"));
+        }
+        Ok(())
     }
 
     /// 关闭命令列表（常规列表执行前调用）。
@@ -123,8 +139,9 @@ impl ZeList {
     /// 重置常规命令列表以便重新录制。
     ///
     /// # Errors
-    /// 重置失败时返回错误。
+    /// 队列未排空或重置失败时返回错误。
     pub fn reset(&self) -> Result<(), ZeError> {
+        self.queue_ref.ensure_idle()?;
         unsafe {
             check(
                 (self.inner.api.list_reset)(self.handle),
@@ -139,12 +156,12 @@ impl ZeList {
     /// 插入全局内存屏障。
     ///
     /// # Errors
-    /// 插入失败时返回错误。
+    /// 列表已关闭或插入失败时返回错误。
     pub fn barrier(&self) -> Result<(), ZeError> {
+        self.ensure_recording()?;
         if !self.barrier_dirty.get() {
             return Ok(());
         }
-        self.barrier_dirty.set(false);
         unsafe {
             check(
                 (self.inner.api.append_mrb)(
@@ -157,15 +174,18 @@ impl ZeList {
                     std::ptr::null_mut(),
                 ),
                 "zeCommandListAppendMemoryRangesBarrier",
-            )
+            )?;
         }
+        self.barrier_dirty.set(false);
+        Ok(())
     }
 
     /// 追加内存拷贝。
     ///
     /// # Errors
-    /// 地址或大小非法、追加失败时返回错误。
+    /// 列表已关闭、地址或大小非法、追加失败时返回错误。
     pub fn copy(&self, dst: usize, src: usize, bytes: usize) -> Result<(), ZeError> {
+        self.ensure_recording()?;
         if bytes == 0 {
             return Ok(());
         }
@@ -191,8 +211,9 @@ impl ZeList {
     /// 以零填充设备内存。
     ///
     /// # Errors
-    /// 追加失败时返回错误。
+    /// 列表已关闭或追加失败时返回错误。
     pub fn zero(&self, ptr: usize, bytes: usize) -> Result<(), ZeError> {
+        self.ensure_recording()?;
         self.barrier_dirty.set(true);
         let dst_h = std::ptr::with_exposed_provenance_mut::<std::ffi::c_void>(ptr);
         let pattern: u8 = 0;
@@ -216,7 +237,7 @@ impl ZeList {
     /// 追加内核启动（按 `wg` 工作组大小、`gx` 工作组数量）。
     ///
     /// # Errors
-    /// 参数大小不匹配或驱动调用失败时返回错误。
+    /// 列表已关闭、参数大小不匹配或驱动调用失败时返回错误。
     pub fn launch(
         &self,
         kernel: &ZeKernel,
@@ -224,6 +245,7 @@ impl ZeList {
         gx: u32,
         args: &[KArg],
     ) -> Result<(), ZeError> {
+        self.ensure_recording()?;
         let kh = kernel.raw();
         unsafe {
             check(
@@ -265,6 +287,9 @@ impl ZeList {
 
 impl Drop for ZeList {
     fn drop(&mut self) {
+        if !self.inner.drain_all_queues() {
+            return;
+        }
         unsafe {
             if !self.closed.get() {
                 let _ = (self.inner.api.list_close)(self.handle);

@@ -10,6 +10,11 @@ use std::rc::Rc;
 pub type Handle = *mut std::ffi::c_void;
 pub type Zr = i32;
 
+pub const ZE_RESULT_SUCCESS: Zr = 0;
+pub const ZE_RESULT_NOT_READY: Zr = 1;
+pub const ZE_RESULT_ERROR_DEVICE_LOST: Zr = 0x70000001;
+pub const ZE_RESULT_ERROR_DEVICE_REQUIRES_RESET: Zr = 0x70000006;
+
 pub const ZE_INIT_FLAG_GPU_ONLY: u32 = 1;
 pub const ZE_COMMAND_LIST_FLAG_IN_ORDER: u32 = 8;
 pub const ZE_MODULE_FORMAT_NATIVE: i32 = 1;

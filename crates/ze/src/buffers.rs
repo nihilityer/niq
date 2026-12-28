@@ -48,11 +48,13 @@ impl DevBuf {
 
 impl Drop for DevBuf {
     fn drop(&mut self) {
-        self.inner
-            .dev_bytes
-            .set(self.inner.dev_bytes.get().saturating_sub(self.size));
-        unsafe {
-            let _ = (self.inner.api.mem_free)(self.inner.ctx, self.handle);
+        if self.inner.drain_all_queues() {
+            self.inner
+                .dev_bytes
+                .set(self.inner.dev_bytes.get().saturating_sub(self.size));
+            unsafe {
+                let _ = (self.inner.api.mem_free)(self.inner.ctx, self.handle);
+            }
         }
     }
 }
@@ -157,8 +159,10 @@ impl HostBuf {
 
 impl Drop for HostBuf {
     fn drop(&mut self) {
-        unsafe {
-            let _ = (self.inner.api.mem_free)(self.inner.ctx, self.handle);
+        if self.inner.drain_all_queues() {
+            unsafe {
+                let _ = (self.inner.api.mem_free)(self.inner.ctx, self.handle);
+            }
         }
     }
 }
@@ -208,8 +212,10 @@ impl ZeModule {
 
 impl Drop for ZeModule {
     fn drop(&mut self) {
-        unsafe {
-            let _ = (self.inner.api.module_destroy)(self.handle);
+        if self.inner.drain_all_queues() {
+            unsafe {
+                let _ = (self.inner.api.module_destroy)(self.handle);
+            }
         }
     }
 }
@@ -254,8 +260,10 @@ impl ZeKernel {
 
 impl Drop for ZeKernel {
     fn drop(&mut self) {
-        unsafe {
-            let _ = (self.inner.api.kernel_destroy)(self.handle);
+        if self.inner.drain_all_queues() {
+            unsafe {
+                let _ = (self.inner.api.kernel_destroy)(self.handle);
+            }
         }
     }
 }

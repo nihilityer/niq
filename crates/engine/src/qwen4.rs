@@ -202,7 +202,7 @@ impl Qwen4Model {
 
 impl Drop for Qwen4Model {
     fn drop(&mut self) {
-        self.shutdown_snapshots();
         drop(self.queue.sync());
+        self.shutdown_snapshots();
     }
 }

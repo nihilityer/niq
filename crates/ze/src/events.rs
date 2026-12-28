@@ -77,8 +77,10 @@ impl ZeEventPool {
 
 impl Drop for ZeEventPool {
     fn drop(&mut self) {
-        unsafe {
-            let _ = (self.inner.api.event_pool_destroy)(self.handle);
+        if self.inner.drain_all_queues() {
+            unsafe {
+                let _ = (self.inner.api.event_pool_destroy)(self.handle);
+            }
         }
     }
 }
@@ -94,8 +96,9 @@ impl ZeEvent {
     /// 在命令列表中追加设备信号。
     ///
     /// # Errors
-    /// 追加失败时返回错误。
+    /// 列表已关闭或追加失败时返回错误。
     pub fn signal(&self, list: &ZeList) -> Result<(), ZeError> {
+        list.ensure_recording()?;
         unsafe {
             check(
                 (self.inner.api.append_signal_event)(list.raw_handle_ptr(), self.handle),
@@ -107,8 +110,9 @@ impl ZeEvent {
     /// 在命令列表中追加等待该事件。
     ///
     /// # Errors
-    /// 追加失败时返回错误。
+    /// 列表已关闭或追加失败时返回错误。
     pub fn wait(&self, list: &ZeList) -> Result<(), ZeError> {
+        list.ensure_recording()?;
         let mut h = self.handle;
         unsafe {
             check(
@@ -158,8 +162,9 @@ impl ZeEvent {
     /// 主机端重置事件状态。
     ///
     /// # Errors
-    /// 重置失败时返回错误。
+    /// 队列未排空或重置失败时返回错误。
     pub fn reset_host(&self) -> Result<(), ZeError> {
+        self.inner.sync_all_queues()?;
         unsafe {
             check(
                 (self.inner.api.event_host_reset)(self.handle),
@@ -171,8 +176,10 @@ impl ZeEvent {
 
 impl Drop for ZeEvent {
     fn drop(&mut self) {
-        unsafe {
-            let _ = (self.inner.api.event_destroy)(self.handle);
+        if self.inner.drain_all_queues() {
+            unsafe {
+                let _ = (self.inner.api.event_destroy)(self.handle);
+            }
         }
     }
 }

@@ -6,13 +6,18 @@ use super::buffers::{DevBuf, HostBuf};
 use super::error::ZeError;
 use super::ffi::{
     ContextDesc, DevAllocDesc, Handle, HostAllocDesc, QGroupProp, QueueDesc, ZE_INIT_FLAG_GPU_ONLY,
-    ZE_STYPE_CTX_DESC, ZE_STYPE_DEV_ALLOC, ZE_STYPE_HOST_ALLOC, ZE_STYPE_QGROUP_PROP,
-    ZE_STYPE_QUEUE_DESC, ZeApi, check,
+    ZE_RESULT_ERROR_DEVICE_LOST, ZE_RESULT_ERROR_DEVICE_REQUIRES_RESET, ZE_RESULT_NOT_READY,
+    ZE_RESULT_SUCCESS, ZE_STYPE_CTX_DESC, ZE_STYPE_DEV_ALLOC, ZE_STYPE_HOST_ALLOC,
+    ZE_STYPE_QGROUP_PROP, ZE_STYPE_QUEUE_DESC, ZeApi, check,
 };
 use super::list::ZeList;
-use std::rc::Rc;
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 
 const SYNC_TIMEOUT_NS: u64 = 120_000_000_000;
+const DRAIN_STEP_NS: u64 = 10_000_000_000;
+const DRAIN_MAX: Duration = Duration::from_secs(180);
 
 pub struct ZeInner {
     pub api: Rc<ZeApi>,
@@ -20,7 +25,9 @@ pub struct ZeInner {
     pub dev: Handle,
     pub compute_ordinal: u32,
     pub copy_ordinal: u32,
-    pub dev_bytes: std::cell::Cell<usize>,
+    pub dev_bytes: Cell<usize>,
+    pub queues: RefCell<Vec<Weak<ZeQueue>>>,
+    pub teardown_blocked: Cell<bool>,
 }
 
 impl std::fmt::Debug for ZeInner {
@@ -32,10 +39,52 @@ impl std::fmt::Debug for ZeInner {
     }
 }
 
+impl ZeInner {
+    pub(crate) fn register_queue(&self, queue: &Rc<ZeQueue>) {
+        let mut qs = self.queues.borrow_mut();
+        qs.retain(|w| w.strong_count() > 0);
+        qs.push(Rc::downgrade(queue));
+    }
+
+    pub(crate) fn sync_all_queues(&self) -> Result<(), ZeError> {
+        let qs: Vec<Rc<ZeQueue>> = self
+            .queues
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for q in qs {
+            q.ensure_idle()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn drain_all_queues(&self) -> bool {
+        if self.teardown_blocked.get() {
+            return false;
+        }
+        let qs: Vec<Rc<ZeQueue>> = self
+            .queues
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for q in qs {
+            if !q.drain_for_teardown() {
+                self.teardown_blocked.set(true);
+                return false;
+            }
+        }
+        true
+    }
+}
+
 impl Drop for ZeInner {
     fn drop(&mut self) {
-        unsafe {
-            let _ = (self.api.ctx_destroy)(self.ctx);
+        if !self.teardown_blocked.get() {
+            unsafe {
+                let _ = (self.api.ctx_destroy)(self.ctx);
+            }
         }
     }
 }
@@ -134,7 +183,9 @@ impl ZeContext {
                         dev,
                         compute_ordinal,
                         copy_ordinal,
-                        dev_bytes: std::cell::Cell::new(0),
+                        dev_bytes: Cell::new(0),
+                        queues: RefCell::new(Vec::new()),
+                        teardown_blocked: Cell::new(false),
                     }),
                 });
             }
@@ -163,7 +214,9 @@ impl ZeContext {
     /// # Errors
     /// 队列创建失败时返回错误。
     pub fn create_queue(&self, ordinal: u32) -> Result<Rc<ZeQueue>, ZeError> {
-        Ok(Rc::new(ZeQueue::new(self, ordinal)?))
+        let q = Rc::new(ZeQueue::new(self, ordinal)?);
+        self.inner.register_queue(&q);
+        Ok(q)
     }
 
     /// 当前活跃设备缓冲分配总字节数。
@@ -242,6 +295,7 @@ pub struct ZeQueue {
     inner: Rc<ZeInner>,
     handle: Handle,
     ordinal: u32,
+    in_flight: Cell<bool>,
 }
 
 impl ZeQueue {
@@ -266,6 +320,7 @@ impl ZeQueue {
             inner: Rc::clone(&ctx.inner),
             handle,
             ordinal,
+            in_flight: Cell::new(false),
         })
     }
 
@@ -277,18 +332,65 @@ impl ZeQueue {
         self.ordinal
     }
 
+    pub(crate) fn mark_in_flight(&self) {
+        self.in_flight.set(true);
+    }
+
+    pub(crate) fn ensure_idle(&self) -> Result<(), ZeError> {
+        if !self.in_flight.get() {
+            return Ok(());
+        }
+        let start = Instant::now();
+        loop {
+            let r = unsafe { (self.inner.api.queue_sync)(self.handle, DRAIN_STEP_NS) };
+            if r == ZE_RESULT_SUCCESS {
+                self.in_flight.set(false);
+                return Ok(());
+            }
+            if r != ZE_RESULT_NOT_READY {
+                return Err(ZeError::new(format!("队列同步失败: 0x{r:08x}")));
+            }
+            if start.elapsed() >= DRAIN_MAX {
+                return Err(ZeError::new("队列空闲等待超时"));
+            }
+        }
+    }
+
+    fn drain_for_teardown(&self) -> bool {
+        if !self.in_flight.get() {
+            return true;
+        }
+        let start = Instant::now();
+        loop {
+            let r = unsafe { (self.inner.api.queue_sync)(self.handle, DRAIN_STEP_NS) };
+            if r == ZE_RESULT_SUCCESS
+                || r == ZE_RESULT_ERROR_DEVICE_LOST
+                || r == ZE_RESULT_ERROR_DEVICE_REQUIRES_RESET
+            {
+                self.in_flight.set(false);
+                return true;
+            }
+            if r != ZE_RESULT_NOT_READY || start.elapsed() >= DRAIN_MAX {
+                self.inner.teardown_blocked.set(true);
+                return false;
+            }
+        }
+    }
+
     /// 单批执行多个已关闭命令列表句柄。
     ///
     /// # Errors
-    /// 句柄数溢出或提交失败时返回错误。
+    /// 句柄数溢出、前批未完成或提交失败时返回错误。
     pub fn execute_handles(&self, handles: &[usize]) -> Result<(), ZeError> {
         if handles.is_empty() {
             return Ok(());
         }
+        self.ensure_idle()?;
         let mut hs: Vec<Handle> = handles
             .iter()
             .map(|h| std::ptr::with_exposed_provenance_mut::<std::ffi::c_void>(*h))
             .collect();
+        self.mark_in_flight();
         unsafe {
             check(
                 (self.inner.api.queue_exec)(
@@ -307,20 +409,20 @@ impl ZeQueue {
     /// # Errors
     /// 同步超时或驱动错误时返回错误。
     pub fn sync(&self) -> Result<(), ZeError> {
-        unsafe {
-            check(
-                (self.inner.api.queue_sync)(self.handle, SYNC_TIMEOUT_NS),
-                "队列同步超时",
-            )
+        let r = unsafe { (self.inner.api.queue_sync)(self.handle, SYNC_TIMEOUT_NS) };
+        if r == ZE_RESULT_SUCCESS {
+            self.in_flight.set(false);
         }
+        check(r, "队列同步超时")
     }
 }
 
 impl Drop for ZeQueue {
     fn drop(&mut self) {
-        unsafe {
-            let _ = (self.inner.api.queue_sync)(self.handle, SYNC_TIMEOUT_NS);
-            let _ = (self.inner.api.queue_destroy)(self.handle);
+        if !self.inner.teardown_blocked.get() && self.drain_for_teardown() {
+            unsafe {
+                let _ = (self.inner.api.queue_destroy)(self.handle);
+            }
         }
     }
 }
