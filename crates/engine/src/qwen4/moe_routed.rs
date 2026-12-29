@@ -108,42 +108,41 @@ impl Qwen4Model {
         let descs_dev = self.ecache.descs_dev.addr();
         let lmap = self.ecache.slot_map_addr() + layer * N_EXPERTS * 4;
 
+        let plan_ptr = self.bs.moe_bplan.addr() + layer * MOE_BPLAN_WORDS * 4;
         list.barrier()?;
-        for r in 0..rows {
-            self.kt.launch(
-                list,
-                "niq_moe_gu_int6",
-                to_u32(ceil_div(TOP_K * MOE_INTER, 4), "moe gu grid 溢出")?,
-                &[
-                    KArg::Ptr(descs_dev),
-                    KArg::Ptr(lmap),
-                    KArg::Ptr(self.bs.moe_ids.offset_addr(r * TOP_K * 4)),
-                    KArg::Ptr(self.bs.x.offset_addr(r * HIDDEN * 2)),
-                    KArg::Ptr(self.bs.moe_h.offset_addr(r * TOP_K * MOE_INTER * 2)),
-                    KArg::I32(to_i32(TOP_K)?),
-                    KArg::I32(to_i32(MOE_INTER)?),
-                    KArg::I32(to_i32(HIDDEN)?),
-                ],
-            )?;
-        }
+        self.kt.launch(
+            list,
+            "niq_moe_bgu_int6",
+            to_u32(ceil_div(rows * TOP_K * MOE_INTER, 4), "moe bgu grid 溢出")?,
+            &[
+                KArg::Ptr(descs_dev),
+                KArg::Ptr(lmap),
+                KArg::Ptr(plan_ptr),
+                KArg::Ptr(self.bs.x.addr()),
+                KArg::Ptr(self.bs.moe_h.addr()),
+                KArg::I32(to_i32(TOP_K)?),
+                KArg::I32(to_i32(rows)?),
+                KArg::I32(to_i32(MOE_INTER)?),
+                KArg::I32(to_i32(HIDDEN)?),
+            ],
+        )?;
         list.barrier()?;
-        for r in 0..rows {
-            self.kt.launch(
-                list,
-                "niq_moe_down_int6",
-                to_u32(ceil_div(TOP_K * HIDDEN, 4), "moe dn grid 溢出")?,
-                &[
-                    KArg::Ptr(descs_dev),
-                    KArg::Ptr(lmap),
-                    KArg::Ptr(self.bs.moe_ids.offset_addr(r * TOP_K * 4)),
-                    KArg::Ptr(self.bs.moe_h.offset_addr(r * TOP_K * MOE_INTER * 2)),
-                    KArg::Ptr(self.bs.down_acc.offset_addr(r * TOP_K * HIDDEN * 4)),
-                    KArg::I32(to_i32(TOP_K)?),
-                    KArg::I32(to_i32(HIDDEN)?),
-                    KArg::I32(to_i32(MOE_INTER)?),
-                ],
-            )?;
-        }
+        self.kt.launch(
+            list,
+            "niq_moe_bdn_int6",
+            to_u32(ceil_div(rows * TOP_K * HIDDEN, 4), "moe bdn grid 溢出")?,
+            &[
+                KArg::Ptr(descs_dev),
+                KArg::Ptr(lmap),
+                KArg::Ptr(plan_ptr),
+                KArg::Ptr(self.bs.moe_h.addr()),
+                KArg::Ptr(self.bs.down_acc.addr()),
+                KArg::I32(to_i32(TOP_K)?),
+                KArg::I32(to_i32(rows)?),
+                KArg::I32(to_i32(HIDDEN)?),
+                KArg::I32(to_i32(MOE_INTER)?),
+            ],
+        )?;
         list.barrier()?;
         for r in 0..rows {
             self.kt.launch(

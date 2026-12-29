@@ -42,6 +42,7 @@ pub struct BScratch {
     pub down_acc: DevBuf,
     pub moe_ids: DevBuf,
     pub logits: DevBuf,
+    pub moe_bplan: HostBuf,
 }
 
 impl BScratch {
@@ -88,6 +89,7 @@ impl BScratch {
             down_acc: f(batch * TOP_K * HIDDEN)?,
             moe_ids: f(batch * TOP_K)?,
             logits: b(batch * VOCAB)?,
+            moe_bplan: ctx.alloc_host(N_LAYERS * MOE_BPLAN_WORDS * 4)?,
         })
     }
 

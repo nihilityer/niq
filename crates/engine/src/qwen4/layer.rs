@@ -131,13 +131,49 @@ impl Qwen4Model {
                 .ok_or_else(|| EngineError::new("路由 ID 缓冲越界"))?;
             let mut seen = [false; N_EXPERTS];
             let mut uniq = 0usize;
-            for &id in ids {
-                if let Ok(e) = usize::try_from(id)
-                    && e < N_EXPERTS
-                    && !seen[e]
+            let mut u_k = [[-1i32; MAX_BATCH_LIMIT]; MAX_BATCH_LIMIT * TOP_K];
+            let mut u_exp = [0i32; MAX_BATCH_LIMIT * TOP_K];
+            for r in 0..b {
+                for k in 0..TOP_K {
+                    let id = ids[r * TOP_K + k];
+                    if let Ok(e) = usize::try_from(id)
+                        && e < N_EXPERTS
+                    {
+                        let slot_pos = if seen[e] {
+                            u_exp[..uniq]
+                                .iter()
+                                .position(|&x| usize::try_from(x).ok() == Some(e))
+                                .unwrap_or(uniq)
+                        } else {
+                            let u = uniq;
+                            u_exp[u] = id;
+                            seen[e] = true;
+                            uniq += 1;
+                            u
+                        };
+                        if slot_pos < MAX_BATCH_LIMIT * TOP_K {
+                            u_k[slot_pos][r] = i32::try_from(k).unwrap_or(-1);
+                        }
+                    }
+                }
+            }
+            {
+                let plan = self.bs.moe_bplan.slice_mut::<i32>()?;
+                let lbase = l * MOE_BPLAN_WORDS;
+                plan[lbase] =
+                    i32::try_from(uniq).map_err(|_| EngineError::new("专家并集数溢出"))?;
+                for (u, entry) in plan[lbase + 8..lbase + MOE_BPLAN_WORDS]
+                    .chunks_exact_mut(8)
+                    .take(uniq)
+                    .enumerate()
                 {
-                    seen[e] = true;
-                    uniq += 1;
+                    entry[0] = u_exp[u];
+                    for r in 0..MAX_BATCH_LIMIT {
+                        entry[1 + r] = u_k[u][r];
+                    }
+                    entry[5] = 0;
+                    entry[6] = 0;
+                    entry[7] = 0;
                 }
             }
             let hits = self.ecache.prepare_slots_stage(

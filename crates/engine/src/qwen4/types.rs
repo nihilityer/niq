@@ -113,3 +113,5 @@ pub fn to_u32(v: usize, what: &str) -> Result<u32, crate::error::EngineError> {
 pub const fn ceil_div(a: usize, b: usize) -> usize {
     a.div_ceil(b)
 }
+
+pub const MOE_BPLAN_WORDS: usize = 8 + MAX_BATCH_LIMIT * TOP_K * 8;

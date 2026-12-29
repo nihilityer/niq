@@ -134,98 +134,98 @@
   },
   {
    "offset": 1600256,
-   "size": 27768
+   "size": 34472
   },
   {
-   "offset": 1628160,
-   "size": 40616
+   "offset": 1634816,
+   "size": 38504
   },
   {
-   "offset": 1668864,
+   "offset": 1673472,
    "size": 15104
   },
   {
-   "offset": 1683968,
+   "offset": 1688576,
    "size": 19784
   },
   {
-   "offset": 1703936,
+   "offset": 1708544,
    "size": 11696
   },
   {
-   "offset": 1715712,
+   "offset": 1720320,
    "size": 14576
   },
   {
-   "offset": 1730304,
+   "offset": 1734912,
    "size": 9032
   },
   {
-   "offset": 1739520,
+   "offset": 1744128,
    "size": 56744
   },
   {
-   "offset": 1796352,
+   "offset": 1800960,
    "size": 11336
   },
   {
-   "offset": 1807872,
+   "offset": 1812480,
    "size": 33704
   },
   {
-   "offset": 1841664,
+   "offset": 1846272,
    "size": 22456
   },
   {
-   "offset": 1864192,
+   "offset": 1868800,
    "size": 16944
   },
   {
-   "offset": 1881344,
+   "offset": 1885952,
    "size": 10816
   },
   {
-   "offset": 1892352,
+   "offset": 1896960,
    "size": 79768
   },
   {
-   "offset": 1972224,
+   "offset": 1976832,
    "size": 9632
   },
   {
-   "offset": 1981952,
+   "offset": 1986560,
    "size": 46160
   },
   {
-   "offset": 2028288,
+   "offset": 2032896,
    "size": 16448
   },
   {
-   "offset": 2044928,
+   "offset": 2049536,
    "size": 10992
   },
   {
-   "offset": 2055936,
+   "offset": 2060544,
    "size": 18832
   },
   {
-   "offset": 2074880,
-   "size": 70104
+   "offset": 2079488,
+   "size": 69592
   },
   {
-   "offset": 2145024,
+   "offset": 2149120,
    "size": 19960
   },
   {
-   "offset": 2164992,
+   "offset": 2169088,
    "size": 36792
   },
   {
-   "offset": 2201856,
+   "offset": 2205952,
    "size": 63072
   },
   {
-   "offset": 2265088,
+   "offset": 2269184,
    "size": 30992
   }
  ],
@@ -1299,14 +1299,15 @@
     0
    ]
   },
-  "niq_moe_gu_int6": {
-   "symbol": "_ZTSN3niq12NiqMoeGuInt6E",
+  "niq_moe_bgu_int6": {
+   "symbol": "_ZTSN3niq17NiqMoeBatchGuInt6E",
    "args": [
     8,
     8,
     8,
     8,
     8,
+    4,
     4,
     4,
     4
@@ -1322,14 +1323,15 @@
     0
    ]
   },
-  "niq_moe_down_int6": {
-   "symbol": "_ZTSN3niq14NiqMoeDownInt6E",
+  "niq_moe_bdn_int6": {
+   "symbol": "_ZTSN3niq19NiqMoeBatchDownInt6E",
    "args": [
     8,
     8,
     8,
     8,
     8,
+    4,
     4,
     4,
     4

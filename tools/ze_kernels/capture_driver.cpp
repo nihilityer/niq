@@ -2,6 +2,7 @@
 #include <aurex/aurex.hpp>
 #include "internal/kernel_registry.hpp"
 #include "niq_kernels.hpp"
+#include "niq_decode_kernels.hpp"
 #include "niq_paged_kernels.hpp"
 #include "niq_paged_esimd.hpp"
 
@@ -363,19 +364,9 @@ int main(int argc, char** argv) {
     const int nk = dump_fn(out_dir);
     std::printf("capture done kernels=%d\n", nk);
         {
-        NiqInt6MoeDesc* md = static_cast<NiqInt6MoeDesc*>(ar.alloc(sizeof(NiqInt6MoeDesc) * 64));
-        int* map_p = i32(256);
-        int* ids_p = i32(8);
-        bf16_t* xp = bf(2048);
-        bf16_t* hp = bf(8 * 512);
-        float* da = f32(8 * 2048);
         NiqInt6Slot* sd = static_cast<NiqInt6Slot*>(ar.alloc(sizeof(NiqInt6Slot) * 8));
         q->parallel_for(sycl::nd_range<1>(sycl::range<1>(64 * 64), sycl::range<1>(64)),
                         NiqDequantInt6{sd, 4, 1024, 2048, bf(4 * 1024 * 2048)});
-        q->parallel_for(sycl::nd_range<1>(sycl::range<1>((8 * 512 / 4) * 64), sycl::range<1>(64)),
-                        NiqMoeGuInt6{md, map_p, ids_p, xp, hp, 8, 512, 2048});
-        q->parallel_for(sycl::nd_range<1>(sycl::range<1>((8 * 2048 / 4) * 64), sycl::range<1>(64)),
-                        NiqMoeDownInt6{md, map_p, ids_p, hp, da, 8, 2048, 512});
     }
 
     {
@@ -410,6 +401,10 @@ int main(int argc, char** argv) {
 
     // ESIMD paged kernels: instantiate symbols only (launched via Level Zero at runtime).
     if (false) {
+        q->parallel_for(sycl::nd_range<1>(sycl::range<1>(256 * 64), sycl::range<1>(64)),
+                        NiqMoeBatchGuInt6{nullptr, nullptr, nullptr, nullptr, nullptr, 8, 4, 512, 2048});
+        q->parallel_for(sycl::nd_range<1>(sycl::range<1>(256 * 64), sycl::range<1>(64)),
+                        NiqMoeBatchDownInt6{nullptr, nullptr, nullptr, nullptr, nullptr, 8, 4, 2048, 512});
         q->parallel_for(sycl::nd_range<1>(sycl::range<1>(32), sycl::range<1>(32)),
                         NiqQsaScoreHistPaged{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 512, 64});
         q->parallel_for(sycl::nd_range<1>(sycl::range<1>(4), sycl::range<1>(4)),
