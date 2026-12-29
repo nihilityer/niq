@@ -96,7 +96,7 @@ impl ZeEvent {
     /// 在命令列表中追加设备信号。
     ///
     /// # Errors
-    /// 列表已关闭或追加失败时返回错误。
+    /// 队列排空、列表重置或追加失败时返回错误。
     pub fn signal(&self, list: &ZeList) -> Result<(), ZeError> {
         list.ensure_recording()?;
         unsafe {
@@ -110,7 +110,7 @@ impl ZeEvent {
     /// 在命令列表中追加等待该事件。
     ///
     /// # Errors
-    /// 列表已关闭或追加失败时返回错误。
+    /// 队列排空、列表重置或追加失败时返回错误。
     pub fn wait(&self, list: &ZeList) -> Result<(), ZeError> {
         list.ensure_recording()?;
         let mut h = self.handle;

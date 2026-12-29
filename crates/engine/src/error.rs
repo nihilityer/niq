@@ -32,6 +32,19 @@ impl EngineError {
             source: Some(Box::new(source)),
         }
     }
+
+    /// 是否为 Level Zero 驱动错误。
+    #[must_use]
+    pub fn is_level_zero(&self) -> bool {
+        let mut cur = std::error::Error::source(self);
+        while let Some(err) = cur {
+            if err.downcast_ref::<nihility_iq_ze::ZeError>().is_some() {
+                return true;
+            }
+            cur = err.source();
+        }
+        false
+    }
 }
 
 impl From<std::io::Error> for EngineError {

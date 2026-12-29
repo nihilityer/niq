@@ -103,7 +103,7 @@ impl ZeList {
 
     pub(crate) fn ensure_recording(&self) -> Result<(), ZeError> {
         if self.closed.get() {
-            return Err(ZeError::new("命令列表未处于录制状态"));
+            self.reset()?;
         }
         Ok(())
     }
@@ -161,7 +161,7 @@ impl ZeList {
     /// 插入全局内存屏障。
     ///
     /// # Errors
-    /// 列表已关闭或插入失败时返回错误。
+    /// 队列排空、列表重置或插入失败时返回错误。
     pub fn barrier(&self) -> Result<(), ZeError> {
         self.ensure_recording()?;
         if !self.barrier_dirty.get() {
@@ -188,7 +188,7 @@ impl ZeList {
     /// 追加内存拷贝。
     ///
     /// # Errors
-    /// 列表已关闭、地址或大小非法、追加失败时返回错误。
+    /// 队列排空、列表重置、地址大小非法或追加失败时返回错误。
     pub fn copy(&self, dst: usize, src: usize, bytes: usize) -> Result<(), ZeError> {
         self.ensure_recording()?;
         if bytes == 0 {
@@ -216,7 +216,7 @@ impl ZeList {
     /// 以零填充设备内存。
     ///
     /// # Errors
-    /// 列表已关闭或追加失败时返回错误。
+    /// 队列排空、列表重置或追加失败时返回错误。
     pub fn zero(&self, ptr: usize, bytes: usize) -> Result<(), ZeError> {
         self.ensure_recording()?;
         self.barrier_dirty.set(true);
@@ -242,7 +242,7 @@ impl ZeList {
     /// 追加内核启动（按 `wg` 工作组大小、`gx` 工作组数量）。
     ///
     /// # Errors
-    /// 列表已关闭、参数大小不匹配或驱动调用失败时返回错误。
+    /// 队列排空、列表重置、参数不匹配或驱动调用失败时返回错误。
     pub fn launch(
         &self,
         kernel: &ZeKernel,

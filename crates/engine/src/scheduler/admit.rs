@@ -125,8 +125,14 @@ impl Scheduler {
             model
                 .find_snapshot_for_prompt(&self.jobs[pidx].prompt, mm_hash)?
                 .filter(|m| {
-                    !(is_dec && m.token_len >= prompt_len)
-                        && (m.token_len >= prompt_len || m.token_len % 64 == 0)
+                    if is_dec {
+                        m.token_len < prompt_len && m.token_len.is_multiple_of(64)
+                    } else if mm_hash.is_some() {
+                        m.token_len > 0
+                            && (m.token_len >= prompt_len || m.token_len.is_multiple_of(64))
+                    } else {
+                        m.token_len > 0
+                    }
                 })
         } else {
             None
