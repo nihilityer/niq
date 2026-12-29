@@ -144,6 +144,10 @@ impl Qwen4Model {
         self.imm.barrier()?;
         self.imm.exec_sync()?;
 
+        self.shared_prefill(&self.imm, layer, count, m_pad)?;
+        self.imm.close()?;
+        self.queue.execute_handles(&[self.imm.raw_handle()])?;
+
         let ids = self.ps.rids_host.slice::<i32>()?;
         let rw = self.ps.rw_host.slice::<f32>()?;
         let total_rows = count * TOP_K;
@@ -238,7 +242,7 @@ impl Qwen4Model {
             }
         }
 
-        self.shared_prefill(&self.imm, layer, count, m_pad)?;
+        self.imm.reset()?;
         self.imm.copy(
             self.ps.plan_dev.addr(),
             self.ps.plan_host.addr(),

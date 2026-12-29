@@ -241,24 +241,39 @@ impl PagedKvPool {
         Ok(())
     }
 
-    pub fn upload_ptable(&mut self, metas: &[SlotMeta], imm: &ZeList) -> Result<(), EngineError> {
-        {
-            let dst = self.h_ptable.slice_mut::<i32>()?;
-            for d in dst.iter_mut() {
-                *d = 0;
+    pub fn write_ptable_host(&mut self, metas: &[SlotMeta]) -> Result<(), EngineError> {
+        let dst = self.h_ptable.slice_mut::<i32>()?;
+        for d in dst.iter_mut() {
+            *d = 0;
+        }
+        for (row, m) in metas.iter().enumerate() {
+            let base = row * self.ptable_stride;
+            if base >= dst.len() {
+                break;
             }
-            for (row, m) in metas.iter().enumerate() {
-                let base = row * self.ptable_stride;
-                if base >= dst.len() {
-                    break;
-                }
-                let n = m.page_ids.len().min(self.ptable_stride);
-                for (i, &pid) in m.page_ids.iter().take(n).enumerate() {
-                    dst[base + i] =
-                        i32::try_from(pid).map_err(|_| EngineError::new("物理页号超 i32"))?;
-                }
+            let n = m.page_ids.len().min(self.ptable_stride);
+            for (i, &pid) in m.page_ids.iter().take(n).enumerate() {
+                dst[base + i] =
+                    i32::try_from(pid).map_err(|_| EngineError::new("物理页号超 i32"))?;
             }
         }
+        Ok(())
+    }
+
+    pub fn d_ptable_addr(&self) -> usize {
+        self.d_ptable.addr()
+    }
+
+    pub fn h_ptable_addr(&self) -> usize {
+        self.h_ptable.addr()
+    }
+
+    pub const fn ptable_bytes(&self) -> usize {
+        self.h_ptable.size()
+    }
+
+    pub fn upload_ptable(&mut self, metas: &[SlotMeta], imm: &ZeList) -> Result<(), EngineError> {
+        self.write_ptable_host(metas)?;
         imm.copy(
             self.d_ptable.addr(),
             self.h_ptable.addr(),

@@ -176,6 +176,26 @@ impl PleStore {
             .iter()
             .rposition(|&t| t == eos_u32)
             .map_or(0, |i| i + 1);
+        if count < 8 {
+            let mut cur_seg = base_seg;
+            for (off_t, out_tok) in out_bf16_le[..need_bytes]
+                .chunks_exact_mut(row_bytes)
+                .enumerate()
+            {
+                let pos = start_pos + off_t;
+                let seg_start = cur_seg;
+                if full_tokens.get(pos).copied() == Some(eos_u32) {
+                    cur_seg = pos + 1;
+                }
+                let ids = self.one_id(full_tokens, seg_start, pos)?;
+                for (h, rid) in ids.iter().enumerate() {
+                    let doff = h * HEAD_DIM * 2;
+                    self.dequant_head(*rid, &mut out_tok[doff..doff + HEAD_DIM * 2])?;
+                }
+            }
+            return Ok(());
+        }
+
         let mut seg_starts = vec![0usize; count];
         let mut cur_seg = base_seg;
         for (i, &t) in full_tokens[start_pos..start_pos + count].iter().enumerate() {

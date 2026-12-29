@@ -165,6 +165,17 @@ impl StStore {
         self.tensors.contains_key(name)
     }
 
+    /// 收集去重后的底层分片文件句柄。
+    pub fn unique_files(&self) -> Vec<Arc<File>> {
+        let mut out: Vec<Arc<File>> = Vec::new();
+        for t in self.tensors.values() {
+            if !out.iter().any(|f| Arc::ptr_eq(f, &t.file)) {
+                out.push(t.file.clone());
+            }
+        }
+        out
+    }
+
     /// 获取张量位置描述（含 `Arc<File>` 克隆，可安全跨线程读取）。
     pub fn tensor(&self, name: &str) -> Result<StTensor, EngineError> {
         self.tensors

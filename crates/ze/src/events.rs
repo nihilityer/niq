@@ -164,13 +164,27 @@ impl ZeEvent {
     /// # Errors
     /// 队列未排空或重置失败时返回错误。
     pub fn reset_host(&self) -> Result<(), ZeError> {
-        self.inner.sync_all_queues()?;
-        unsafe {
-            check(
-                (self.inner.api.event_host_reset)(self.handle),
-                "zeEventHostReset",
-            )
+        Self::reset_batch_host(&[self])
+    }
+
+    /// 队列同步一次后批量重置事件。
+    ///
+    /// # Errors
+    /// 队列同步或事件重置失败时返回错误。
+    pub fn reset_batch_host(events: &[&Self]) -> Result<(), ZeError> {
+        let Some(first) = events.first() else {
+            return Ok(());
+        };
+        first.inner.sync_all_queues()?;
+        for ev in events {
+            unsafe {
+                check(
+                    (ev.inner.api.event_host_reset)(ev.handle),
+                    "zeEventHostReset",
+                )?;
+            }
         }
+        Ok(())
     }
 }
 

@@ -199,12 +199,16 @@ impl BatchDecodeGraph {
     }
 
     pub fn begin_token_reset(&self) -> Result<(), EngineError> {
+        let mut evs: Vec<&ZeEvent> = Vec::with_capacity(self.route_ev.len() * 2 + 1);
         for l in 0..self.route_ev.len() {
-            self.route_ev[l].reset_host()?;
-            self.slots_ev[l].reset_host()?;
-            self.stage_cls[l].reset()?;
+            evs.push(&self.route_ev[l]);
+            evs.push(&self.slots_ev[l]);
         }
-        self.head_ev.reset_host()?;
+        evs.push(&self.head_ev);
+        ZeEvent::reset_batch_host(&evs)?;
+        for cl in &self.stage_cls {
+            cl.reset_idle()?;
+        }
         Ok(())
     }
 
@@ -257,6 +261,11 @@ fn build_embed(model: &Qwen4Model) -> Result<ZeList, EngineError> {
         model.d_gdn_heads.addr(),
         model.h_gdn_heads.addr(),
         model.h_gdn_heads.size(),
+    )?;
+    list.copy(
+        model.kv_pool.d_ptable_addr(),
+        model.kv_pool.h_ptable_addr(),
+        model.kv_pool.ptable_bytes(),
     )?;
     list.barrier()?;
     list.close()?;

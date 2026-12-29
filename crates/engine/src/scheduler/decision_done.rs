@@ -21,11 +21,10 @@ impl Scheduler {
             JobKind::Generate => {
                 let lg = model
                     .slot_last_logits(slot)
-                    .ok_or_else(|| EngineError::new("任务完成缺少 logits"))?
-                    .to_vec();
+                    .ok_or_else(|| EngineError::new("任务完成缺少 logits"))?;
                 self.jobs[idx].phase = JobPhase::Decode;
                 let out = self.jobs[idx].out.clone();
-                match self.jobs[idx].state.consume_logits(&lg, tok, &out) {
+                match self.jobs[idx].state.consume_logits(lg, tok, &out) {
                     Ok(f) => self.jobs[idx].finish = f,
                     Err(e) => self.jobs[idx].error = Some(e.message),
                 }

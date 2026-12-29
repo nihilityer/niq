@@ -25,11 +25,12 @@ impl Default for SampleParams {
 }
 
 /// 采样器状态。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Sampler {
     /// 参数
     pub params: SampleParams,
     rng_state: u64,
+    idx_buf: Vec<usize>,
 }
 
 impl Sampler {
@@ -39,6 +40,7 @@ impl Sampler {
         Self {
             params,
             rng_state: seed ^ 0x9E3779B97F4A7C15,
+            idx_buf: Vec::new(),
         }
     }
 
@@ -55,22 +57,12 @@ impl Sampler {
         (raw as f32) / 16777216.0
     }
 
-    /// 从 logits 采样下一个 token 编号。
+    /// 从有限 logits 采样下一个 token 编号。
     #[must_use]
     pub fn sample(&mut self, logits: &[f32]) -> u32 {
         if logits.is_empty() {
             return 0;
         }
-        let clean: Vec<f32>;
-        let logits = if logits.iter().all(|v| v.is_finite()) {
-            logits
-        } else {
-            clean = logits
-                .iter()
-                .map(|&v| if v.is_finite() { v } else { f32::NEG_INFINITY })
-                .collect();
-            clean.as_slice()
-        };
         if !self.params.temperature.is_finite() || self.params.temperature <= 1e-6 {
             let mut best = 0usize;
             for (i, &v) in logits.iter().enumerate() {
@@ -86,11 +78,16 @@ impl Sampler {
         } else {
             self.params.top_k.min(logits.len())
         };
-        let mut idx: Vec<usize> = (0..logits.len()).collect();
-        idx.select_nth_unstable_by(top_n.saturating_sub(1), |&a, &b| {
-            logits[b].total_cmp(&logits[a])
-        });
-        let mut cand: Vec<(usize, f32)> = idx[..top_n]
+        self.idx_buf.clear();
+        self.idx_buf.resize(logits.len(), 0);
+        for (i, slot) in self.idx_buf.iter_mut().enumerate() {
+            *slot = i;
+        }
+        self.idx_buf
+            .select_nth_unstable_by(top_n.saturating_sub(1), |&a, &b| {
+                logits[b].total_cmp(&logits[a])
+            });
+        let mut cand: Vec<(usize, f32)> = self.idx_buf[..top_n]
             .iter()
             .map(|&i| (i, logits[i] / self.params.temperature))
             .collect();

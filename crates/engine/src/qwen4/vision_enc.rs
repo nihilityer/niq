@@ -68,9 +68,46 @@ impl BlockW {
     }
 }
 
+#[derive(Debug, Default)]
+struct VisWorkspace {
+    arena: Option<DevBuf>,
+    host_in: Option<HostBuf>,
+    host_out: Option<HostBuf>,
+    arena_bytes: usize,
+    in_bytes: usize,
+    out_bytes: usize,
+}
+
+impl VisWorkspace {
+    fn ensure(
+        &mut self,
+        ctx: &ZeContext,
+        arena_bytes: usize,
+        in_bytes: usize,
+        out_bytes: usize,
+    ) -> Result<(), EngineError> {
+        if arena_bytes > self.arena_bytes || self.arena.is_none() {
+            self.arena = Some(ctx.alloc_device(arena_bytes.max(256))?);
+            self.arena_bytes = arena_bytes.max(256);
+        }
+        if in_bytes > self.in_bytes || self.host_in.is_none() {
+            self.host_in = Some(ctx.alloc_host(in_bytes.max(256))?);
+            self.in_bytes = in_bytes.max(256);
+        }
+        if out_bytes > self.out_bytes || self.host_out.is_none() {
+            self.host_out = Some(ctx.alloc_host(out_bytes.max(256))?);
+            self.out_bytes = out_bytes.max(256);
+        }
+        Ok(())
+    }
+}
+
+const fn align256(v: usize) -> usize {
+    (v + 255) & !255
+}
+
 pub struct VisionEncoder {
     ctx: ZeContext,
-    up: Uploader,
     list: ZeList,
     patch_w: DevBuf,
     patch_b: DevBuf,
@@ -83,6 +120,7 @@ pub struct VisionEncoder {
     m_f2w: DevBuf,
     m_f2b: DevBuf,
     mlp_dim: usize,
+    ws: VisWorkspace,
 }
 
 impl VisionEncoder {
@@ -114,7 +152,6 @@ impl VisionEncoder {
         let m_f2b = load_dev(ctx, &mut up, st, &format!("{mp}linear_fc2.bias"))?;
         Ok(Self {
             ctx: ctx.clone(),
-            up,
             list,
             patch_w,
             patch_b,
@@ -127,6 +164,7 @@ impl VisionEncoder {
             m_f2w,
             m_f2b,
             mlp_dim: cfg.intermediate_size,
+            ws: VisWorkspace::default(),
         })
     }
 
@@ -210,34 +248,105 @@ impl VisionEncoder {
         if p == 0 || !p.is_multiple_of(4) {
             return Err(EngineError::new(format!("视觉 patch 数 {p} 非法")));
         }
-        let dev = &self.ctx;
-        let patch_in = dev.alloc_device(p * 1536 * 2)?;
-        let pos_idx = dev.alloc_device(img.interp_idx.len() * 4)?;
-        let pos_w = dev.alloc_device(img.interp_w.len() * 4)?;
-        let pos_hw = dev.alloc_device(img.pos_hw.len() * 4)?;
-        self.up
-            .upload_to(&patch_in, bytemuck::cast_slice(&img.patches_bf16))?;
-        self.up
-            .upload_to(&pos_idx, bytemuck::cast_slice(&img.interp_idx))?;
-        self.up
-            .upload_to(&pos_w, bytemuck::cast_slice(&img.interp_w))?;
-        self.up
-            .upload_to(&pos_hw, bytemuck::cast_slice(&img.pos_hw))?;
+        let n_tok = p / 4;
+        let sz_patch = p * 1536 * 2;
+        let sz_idx = img.interp_idx.len() * 4;
+        let sz_w = img.interp_w.len() * 4;
+        let sz_hw = img.pos_hw.len() * 4;
+        let sz_dim = p * VIS_DIM * 2;
+        let sz_qkv = p * 3 * VIS_DIM * 2;
+        let sz_fc1 = p * self.mlp_dim * 2;
+        let out_bytes = n_tok * 2048 * 2;
 
-        let hidden = dev.alloc_device(p * VIS_DIM * 2)?;
-        let ln_buf = dev.alloc_device(p * VIS_DIM * 2)?;
-        let qkv_raw = dev.alloc_device(p * 3 * VIS_DIM * 2)?;
-        let qkv_rope = dev.alloc_device(p * 3 * VIS_DIM * 2)?;
-        let attn_out = dev.alloc_device(p * VIS_DIM * 2)?;
-        let fc1_out = dev.alloc_device(p * self.mlp_dim * 2)?;
+        let mut off = 0usize;
+        let mut take = |sz: usize| {
+            off = align256(off);
+            let cur = off;
+            off += sz;
+            cur
+        };
+        let o_patch = take(sz_patch);
+        let o_idx = take(sz_idx);
+        let o_w = take(sz_w);
+        let o_hw = take(sz_hw);
+        let o_hidden = take(sz_dim);
+        let o_ln = take(sz_dim);
+        let o_qkv_raw = take(sz_qkv);
+        let o_qkv_rope = take(sz_qkv);
+        let o_attn = take(sz_dim);
+        let o_fc1 = take(sz_fc1);
+        let arena_need = off.max(256);
+
+        let mut ioff = 0usize;
+        let mut itake = |sz: usize| {
+            ioff = align256(ioff);
+            let cur = ioff;
+            ioff += sz;
+            cur
+        };
+        let i_patch = itake(sz_patch);
+        let i_idx = itake(sz_idx);
+        let i_w = itake(sz_w);
+        let i_hw = itake(sz_hw);
+        let in_need = ioff.max(256);
+
+        self.ws.ensure(&self.ctx, arena_need, in_need, out_bytes)?;
+        let base = self
+            .ws
+            .arena
+            .as_ref()
+            .ok_or_else(|| EngineError::new("视觉工作区未分配"))?
+            .addr();
+        let hout_addr = self
+            .ws
+            .host_out
+            .as_ref()
+            .ok_or_else(|| EngineError::new("视觉输出缓冲未分配"))?
+            .addr();
+        let hin_addr = {
+            let hb = self
+                .ws
+                .host_in
+                .as_mut()
+                .ok_or_else(|| EngineError::new("视觉输入缓冲未分配"))?;
+            let hin_addr = hb.addr();
+            let hi = hb.slice_mut::<u8>()?;
+            hi.get_mut(i_patch..i_patch + sz_patch)
+                .ok_or_else(|| EngineError::new("视觉输入暂存越界"))?
+                .copy_from_slice(bytemuck::cast_slice(&img.patches_bf16));
+            hi.get_mut(i_idx..i_idx + sz_idx)
+                .ok_or_else(|| EngineError::new("视觉输入暂存越界"))?
+                .copy_from_slice(bytemuck::cast_slice(&img.interp_idx));
+            hi.get_mut(i_w..i_w + sz_w)
+                .ok_or_else(|| EngineError::new("视觉输入暂存越界"))?
+                .copy_from_slice(bytemuck::cast_slice(&img.interp_w));
+            hi.get_mut(i_hw..i_hw + sz_hw)
+                .ok_or_else(|| EngineError::new("视觉输入暂存越界"))?
+                .copy_from_slice(bytemuck::cast_slice(&img.pos_hw));
+            hin_addr
+        };
+
+        self.list.copy(base + o_patch, hin_addr, sz_patch)?;
+        self.list.copy(base + o_idx, hin_addr + i_idx, sz_idx)?;
+        self.list.copy(base + o_w, hin_addr + i_w, sz_w)?;
+        self.list.copy(base + o_hw, hin_addr + i_hw, sz_hw)?;
+        self.list.barrier()?;
+
+        let patch_in = base + o_patch;
+        let hidden = base + o_hidden;
+        let ln_buf = base + o_ln;
+        let qkv_raw = base + o_qkv_raw;
+        let qkv_rope = base + o_qkv_rope;
+        let attn_out = base + o_attn;
+        let fc1_out = base + o_fc1;
 
         self.gemm(
             kt,
-            patch_in.addr(),
+            patch_in,
             self.patch_w.addr(),
             self.patch_b.addr(),
             0,
-            hidden.addr(),
+            hidden,
             p,
             VIS_DIM,
             1536,
@@ -248,31 +357,24 @@ impl VisionEncoder {
             "niq_vis_pos",
             p,
             &[
-                KArg::Ptr(hidden.addr()),
+                KArg::Ptr(hidden),
                 KArg::Ptr(self.pos_embed.addr()),
-                KArg::Ptr(pos_idx.addr()),
-                KArg::Ptr(pos_w.addr()),
+                KArg::Ptr(base + o_idx),
+                KArg::Ptr(base + o_w),
                 KArg::I32(to_i32(p)?),
                 KArg::I32(to_i32(VIS_DIM)?),
             ],
         )?;
 
         for blk in &self.blocks {
-            self.ln(
-                kt,
-                hidden.addr(),
-                blk.n1w.addr(),
-                blk.n1b.addr(),
-                ln_buf.addr(),
-                p,
-            )?;
+            self.ln(kt, hidden, blk.n1w.addr(), blk.n1b.addr(), ln_buf, p)?;
             self.gemm(
                 kt,
-                ln_buf.addr(),
+                ln_buf,
                 blk.qw.addr(),
                 0,
                 0,
-                qkv_raw.addr(),
+                qkv_raw,
                 p,
                 3 * VIS_DIM,
                 VIS_DIM,
@@ -283,10 +385,10 @@ impl VisionEncoder {
                 "niq_vis_rope",
                 ceil_div(p * 2 * VIS_DIM, 64),
                 &[
-                    KArg::Ptr(qkv_raw.addr()),
+                    KArg::Ptr(qkv_raw),
                     KArg::Ptr(blk.qb.addr()),
-                    KArg::Ptr(pos_hw.addr()),
-                    KArg::Ptr(qkv_rope.addr()),
+                    KArg::Ptr(base + o_hw),
+                    KArg::Ptr(qkv_rope),
                     KArg::I32(to_i32(p)?),
                     KArg::I32(to_i32(VIS_DIM)?),
                     KArg::I32(to_i32(VIS_HEAD_DIM)?),
@@ -298,8 +400,8 @@ impl VisionEncoder {
                 "niq_vis_sdpa",
                 ceil_div(p, 32) * VIS_HEADS,
                 &[
-                    KArg::Ptr(qkv_rope.addr()),
-                    KArg::Ptr(attn_out.addr()),
+                    KArg::Ptr(qkv_rope),
+                    KArg::Ptr(attn_out),
                     KArg::I32(to_i32(p)?),
                     KArg::I32(to_i32(VIS_DIM)?),
                     KArg::I32(to_i32(VIS_HEADS)?),
@@ -309,31 +411,24 @@ impl VisionEncoder {
             )?;
             self.gemm(
                 kt,
-                attn_out.addr(),
+                attn_out,
                 blk.ow.addr(),
                 blk.ob.addr(),
-                hidden.addr(),
-                hidden.addr(),
+                hidden,
+                hidden,
                 p,
                 VIS_DIM,
                 VIS_DIM,
                 0,
             )?;
-            self.ln(
-                kt,
-                hidden.addr(),
-                blk.n2w.addr(),
-                blk.n2b.addr(),
-                ln_buf.addr(),
-                p,
-            )?;
+            self.ln(kt, hidden, blk.n2w.addr(), blk.n2b.addr(), ln_buf, p)?;
             self.gemm(
                 kt,
-                ln_buf.addr(),
+                ln_buf,
                 blk.f1w.addr(),
                 blk.f1b.addr(),
                 0,
-                fc1_out.addr(),
+                fc1_out,
                 p,
                 self.mlp_dim,
                 VIS_DIM,
@@ -341,35 +436,26 @@ impl VisionEncoder {
             )?;
             self.gemm(
                 kt,
-                fc1_out.addr(),
+                fc1_out,
                 blk.f2w.addr(),
                 blk.f2b.addr(),
-                hidden.addr(),
-                hidden.addr(),
+                hidden,
+                hidden,
                 p,
                 VIS_DIM,
                 self.mlp_dim,
                 0,
             )?;
-            self.list.exec_sync()?;
         }
 
-        let n_tok = p / 4;
-        self.ln(
-            kt,
-            hidden.addr(),
-            self.m_nw.addr(),
-            self.m_nb.addr(),
-            ln_buf.addr(),
-            p,
-        )?;
+        self.ln(kt, hidden, self.m_nw.addr(), self.m_nb.addr(), ln_buf, p)?;
         self.gemm(
             kt,
-            ln_buf.addr(),
+            ln_buf,
             self.m_f1w.addr(),
             self.m_f1b.addr(),
             0,
-            fc1_out.addr(),
+            fc1_out,
             n_tok,
             4 * VIS_DIM,
             4 * VIS_DIM,
@@ -377,22 +463,26 @@ impl VisionEncoder {
         )?;
         self.gemm(
             kt,
-            fc1_out.addr(),
+            fc1_out,
             self.m_f2w.addr(),
             self.m_f2b.addr(),
             0,
-            attn_out.addr(),
+            attn_out,
             n_tok,
             2048,
             4 * VIS_DIM,
             0,
         )?;
 
-        let host: HostBuf = dev.alloc_host(n_tok * 2048 * 2)?;
-        self.list
-            .copy(host.addr(), attn_out.addr(), n_tok * 2048 * 2)?;
+        self.list.barrier()?;
+        self.list.copy(hout_addr, attn_out, out_bytes)?;
         self.list.exec_sync()?;
-        let vals = host.slice::<u16>()?;
+        let vals = self
+            .ws
+            .host_out
+            .as_ref()
+            .ok_or_else(|| EngineError::new("视觉输出缓冲未分配"))?
+            .slice::<u16>()?;
         out_feat.clear();
         out_feat.extend_from_slice(&vals[..n_tok * 2048]);
         Ok(n_tok)

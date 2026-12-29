@@ -188,6 +188,10 @@ impl Qwen4Model {
         model.imm.exec_sync()?;
         model.kv_pool.upload_ptable(&model.slot_meta, &model.imm)?;
         model.bgraph = Some(super::batch_graph::BatchDecodeGraph::build(&model)?);
+        for f in st.unique_files() {
+            nihility_iq_ze::advise_random_access(&f)
+                .map_err(|e| EngineError::new(format!("文件随机访问提示失败: {e}")))?;
+        }
         Ok(model)
     }
 

@@ -64,7 +64,7 @@ impl Qwen4Model {
                 kv_pool.prepare_pages_for_range(m, pos, 1, true, imm)?;
             }
         }
-        self.kv_pool.upload_ptable(&self.slot_meta, &self.imm)?;
+        self.kv_pool.write_ptable_host(&self.slot_meta)?;
 
         let mut positions = Vec::with_capacity(b);
         let mut all_emb = vec![0u8; b * HC_WIDTH * 2];
@@ -158,10 +158,13 @@ impl Qwen4Model {
             for (r, m) in metas.iter_mut().enumerate().take(b) {
                 let buf = m.last_logits.get_or_insert_with(|| vec![0.0f32; VOCAB]);
                 let base = r * VOCAB * 2;
-                for (i, v) in buf.iter_mut().enumerate() {
-                    let o = base + i * 2;
-                    let u = u16::from_le_bytes([raw[o], raw[o + 1]]);
-                    *v = f32::from_bits(u32::from(u) << 16);
+                let row_raw = raw
+                    .get(base..base + VOCAB * 2)
+                    .ok_or_else(|| EngineError::new("logits 行切片越界"))?;
+                let words: &[u16] = bytemuck::try_cast_slice(row_raw)
+                    .map_err(|_| EngineError::new("logits 字节对齐失败"))?;
+                for (v, &u) in buf.iter_mut().zip(words.iter()) {
+                    *v = f32::from_bits(u32::from(u16::from_le(u)) << 16);
                 }
             }
         }

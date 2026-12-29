@@ -12,6 +12,6 @@ mod runtime;
 pub use buffers::{DevBuf, HostBuf, ZeKernel, ZeModule};
 pub use error::ZeError;
 pub use events::{ZeEvent, ZeEventPool};
-pub use io::read_at_exact;
+pub use io::{advise_random_access, read_at_exact};
 pub use list::{KArg, ZeList};
 pub use runtime::{ZeContext, ZeQueue};

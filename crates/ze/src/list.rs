@@ -142,6 +142,22 @@ impl ZeList {
         Ok(())
     }
 
+    /// 队列已空闲时直接重置列表。
+    ///
+    /// # Errors
+    /// 列表重置失败时返回错误。
+    pub fn reset_idle(&self) -> Result<(), ZeError> {
+        unsafe {
+            check(
+                (self.inner.api.list_reset)(self.handle),
+                "zeCommandListReset",
+            )?;
+        }
+        self.closed.set(false);
+        self.barrier_dirty.set(false);
+        Ok(())
+    }
+
     /// 插入全局内存屏障。
     ///
     /// # Errors
