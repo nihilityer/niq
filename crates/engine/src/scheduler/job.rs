@@ -109,6 +109,27 @@ impl RowOutputState {
         Ok(self.process_pending(tok, out))
     }
 
+    #[must_use]
+    pub const fn is_plain_greedy(&self) -> bool {
+        self.grammar.is_none()
+            && (!self.sampler.params.temperature.is_finite()
+                || self.sampler.params.temperature <= 1e-6)
+    }
+
+    pub fn consume_greedy_token(
+        &mut self,
+        token: u32,
+        nonfinite: bool,
+        tok: &Tokenizer,
+        out: &mpsc::Sender<EngineEvent>,
+    ) -> Result<Option<FinishReason>, crate::error::EngineError> {
+        if nonfinite {
+            return Err(crate::error::EngineError::new("logits 为空或含非有限值"));
+        }
+        self.pending_next = token;
+        Ok(self.process_pending(tok, out))
+    }
+
     fn emit_text(&self, out: &mpsc::Sender<EngineEvent>, text: String, reasoning: bool) -> bool {
         out.send(EngineEvent::Text { text, reasoning }).is_ok()
     }

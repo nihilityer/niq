@@ -46,7 +46,11 @@ impl Qwen4Model {
         Ok(out)
     }
 
-    pub(crate) fn decode_batch_step(&mut self, tokens: &[u32]) -> Result<(), EngineError> {
+    pub(crate) fn decode_batch_step(
+        &mut self,
+        tokens: &[u32],
+        all_greedy: bool,
+    ) -> Result<(), EngineError> {
         let b = tokens.len();
         if b == 0 || b > self.max_batch {
             return Err(EngineError::new("批解码行数超出范围"));
@@ -117,7 +121,7 @@ impl Qwen4Model {
             .ok_or_else(|| EngineError::new("批解码图未初始化"))?;
         let t0 = Instant::now();
         bgraph.begin_token_reset()?;
-        let handles = bgraph.token_handles(&positions, self.block_topk);
+        let handles = bgraph.token_handles(&positions, self.block_topk, all_greedy);
         self.queue.execute_handles(&handles)?;
 
         let mut total_hits = 0usize;
@@ -162,18 +166,13 @@ impl Qwen4Model {
                 let lbase = l * MOE_BPLAN_WORDS;
                 plan[lbase] =
                     i32::try_from(uniq).map_err(|_| EngineError::new("专家并集数溢出"))?;
-                for (u, entry) in plan[lbase + 8..lbase + MOE_BPLAN_WORDS]
-                    .chunks_exact_mut(8)
-                    .take(uniq)
-                    .enumerate()
-                {
-                    entry[0] = u_exp[u];
-                    for r in 0..MAX_BATCH_LIMIT {
-                        entry[1 + r] = u_k[u][r];
-                    }
-                    entry[5] = 0;
-                    entry[6] = 0;
-                    entry[7] = 0;
+                for (u, &exp) in u_exp[..uniq].iter().enumerate() {
+                    let entry = plan
+                        .get_mut(lbase + 8 + u * 8..lbase + 8 + (u + 1) * 8)
+                        .ok_or_else(|| EngineError::new("专家计划写入越界"))?;
+                    entry.copy_from_slice(&[
+                        exp, u_k[u][0], u_k[u][1], u_k[u][2], u_k[u][3], 0, 0, 0,
+                    ]);
                 }
             }
             let hits = self.ecache.prepare_slots_stage(
@@ -188,7 +187,16 @@ impl Qwen4Model {
         }
         bgraph.head_ev.spin_sync()?;
 
-        {
+        if all_greedy {
+            let ids = self.bs.argmax_ids.slice::<i32>()?;
+            let flags = self.bs.argmax_flags.slice::<i32>()?;
+            for r in 0..b {
+                let id = ids.get(r).copied().unwrap_or(-1);
+                let fl = flags.get(r).copied().unwrap_or(1);
+                self.last_greedy[r] = (u32::try_from(id).unwrap_or(0), fl != 0 || id < 0);
+                self.slot_meta[r].logits_fresh = false;
+            }
+        } else {
             let raw = self.h_logits.slice::<u8>()?;
             let metas = &mut self.slot_meta;
             for (r, m) in metas.iter_mut().enumerate().take(b) {
@@ -202,6 +210,7 @@ impl Qwen4Model {
                 for (v, &u) in buf.iter_mut().zip(words.iter()) {
                     *v = f32::from_bits(u32::from(u16::from_le(u)) << 16);
                 }
+                m.logits_fresh = true;
             }
         }
         for m in self.slot_meta.iter_mut().take(b) {
@@ -228,7 +237,30 @@ impl Qwen4Model {
     }
 
     pub(crate) fn slot_last_logits(&self, slot: usize) -> Option<&[f32]> {
-        self.slot_meta[slot].last_logits.as_deref()
+        let m = self.slot_meta.get(slot)?;
+        if m.logits_fresh {
+            m.last_logits.as_deref()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn ensure_last_logits(&mut self, slot: usize) -> Result<(), EngineError> {
+        if slot >= self.slot_meta.len() {
+            return Err(EngineError::new("槽位索引越界"));
+        }
+        if self.slot_meta[slot].logits_fresh && self.slot_meta[slot].last_logits.is_some() {
+            return Ok(());
+        }
+        let v = self.logits_row_to_f32(slot)?;
+        self.slot_meta[slot].last_logits = Some(v);
+        self.slot_meta[slot].logits_fresh = true;
+        Ok(())
+    }
+
+    #[must_use]
+    pub(crate) fn greedy_step_result(&self, row: usize) -> (u32, bool) {
+        self.last_greedy.get(row).copied().unwrap_or((0, true))
     }
 
     pub(crate) fn slot_last_hidden(&self, slot: usize) -> Option<&[f32]> {
@@ -238,6 +270,8 @@ impl Qwen4Model {
     pub(crate) fn swap_slots(&mut self, a: usize, b: usize) -> Result<(), EngineError> {
         self.slots_buf.swap_slots(a, b, &self.imm)?;
         self.slot_meta.swap(a, b);
+        self.slot_meta[a].logits_fresh = false;
+        self.slot_meta[b].logits_fresh = false;
         Ok(())
     }
 

@@ -462,6 +462,7 @@ impl Scheduler {
             return Ok(());
         }
         let mut feeds = Vec::with_capacity(b);
+        let mut all_greedy = true;
         for s in 0..b {
             let Some(jid) = self.slot_jobs[s] else {
                 return Ok(());
@@ -470,9 +471,12 @@ impl Scheduler {
                 .job_idx_by_id(jid)
                 .ok_or_else(|| EngineError::new("槽位任务索引丢失"))?;
             feeds.push(self.jobs[idx].state.pending_next);
+            if !self.jobs[idx].state.is_plain_greedy() {
+                all_greedy = false;
+            }
         }
         let t0 = Instant::now();
-        model.decode_batch_step(&feeds)?;
+        model.decode_batch_step(&feeds, all_greedy)?;
         let dt = t0.elapsed().as_secs_f64() * 1000.0;
         self.decode_busy_ms += dt;
         for s in 0..b {
@@ -483,13 +487,24 @@ impl Scheduler {
                 continue;
             };
             self.jobs[idx].decode_ms += dt;
-            let Some(lg) = model.slot_last_logits(s) else {
-                return Err(EngineError::new("解码缺少行 logits"));
-            };
             let out = self.jobs[idx].out.clone();
-            match self.jobs[idx].state.consume_logits(lg, tok, &out) {
-                Ok(f) => self.jobs[idx].finish = f,
-                Err(e) => self.jobs[idx].error = Some(e.message),
+            if all_greedy {
+                let (tok_id, nonfinite) = model.greedy_step_result(s);
+                match self.jobs[idx]
+                    .state
+                    .consume_greedy_token(tok_id, nonfinite, tok, &out)
+                {
+                    Ok(f) => self.jobs[idx].finish = f,
+                    Err(e) => self.jobs[idx].error = Some(e.message),
+                }
+            } else {
+                let Some(lg) = model.slot_last_logits(s) else {
+                    return Err(EngineError::new("解码缺少行 logits"));
+                };
+                match self.jobs[idx].state.consume_logits(lg, tok, &out) {
+                    Ok(f) => self.jobs[idx].finish = f,
+                    Err(e) => self.jobs[idx].error = Some(e.message),
+                }
             }
         }
         self.mark_ctx_overflow(model);

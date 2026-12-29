@@ -72,6 +72,7 @@ impl Qwen4Model {
         if slot >= self.max_batch {
             return Err(EngineError::new("保存快照槽位越界"));
         }
+        self.ensure_last_logits(slot)?;
         self.slot_meta[slot].update_chain_digests();
         let tail_digest = self.slot_meta[slot].tail_digest();
         let logits = self.slot_meta[slot]

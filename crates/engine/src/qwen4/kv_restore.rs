@@ -343,6 +343,7 @@ impl Qwen4Model {
             m.rope_delta = plan.rope_delta;
             m.mrope_present = plan.rope_delta != 0;
             m.last_logits = Some(logits);
+            m.logits_fresh = true;
             m.last_hidden = None;
             m.chain_digests = plan.chain_digests.clone();
             m.fill_hash_hist_fallback();
@@ -429,6 +430,7 @@ impl Qwen4Model {
             sm.rope_delta = m.rope_delta;
             sm.mrope_present = m.rope_delta != 0;
             sm.last_logits = Some(logits);
+            sm.logits_fresh = true;
             sm.last_hidden = None;
             sm.chain_digests = m.chain_digests.iter().take(num_pages).copied().collect();
             sm.fill_hash_hist_fallback();

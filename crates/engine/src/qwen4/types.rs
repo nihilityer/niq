@@ -115,3 +115,5 @@ pub const fn ceil_div(a: usize, b: usize) -> usize {
 }
 
 pub const MOE_BPLAN_WORDS: usize = 8 + MAX_BATCH_LIMIT * TOP_K * 8;
+
+pub const ARGMAX_BLOCKS: usize = 128;

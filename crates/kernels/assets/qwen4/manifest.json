@@ -106,126 +106,134 @@
   },
   {
    "offset": 1434112,
+   "size": 17856
+  },
+  {
+   "offset": 1452032,
+   "size": 15544
+  },
+  {
+   "offset": 1467648,
    "size": 17512
   },
   {
-   "offset": 1451776,
+   "offset": 1485312,
    "size": 9168
   },
   {
-   "offset": 1460992,
+   "offset": 1494528,
    "size": 16032
   },
   {
-   "offset": 1477120,
+   "offset": 1510656,
    "size": 83552
   },
   {
-   "offset": 1560832,
+   "offset": 1594368,
    "size": 10984
   },
   {
-   "offset": 1571840,
+   "offset": 1605376,
    "size": 12160
   },
   {
-   "offset": 1584128,
+   "offset": 1617664,
    "size": 15944
   },
   {
-   "offset": 1600256,
+   "offset": 1633792,
    "size": 34472
   },
   {
-   "offset": 1634816,
+   "offset": 1668352,
    "size": 38504
   },
   {
-   "offset": 1673472,
+   "offset": 1707008,
    "size": 15104
   },
   {
-   "offset": 1688576,
+   "offset": 1722112,
    "size": 19784
   },
   {
-   "offset": 1708544,
+   "offset": 1742080,
    "size": 11696
   },
   {
-   "offset": 1720320,
+   "offset": 1753856,
    "size": 14576
   },
   {
-   "offset": 1734912,
+   "offset": 1768448,
    "size": 9032
   },
   {
-   "offset": 1744128,
+   "offset": 1777664,
    "size": 56744
   },
   {
-   "offset": 1800960,
+   "offset": 1834496,
    "size": 11336
   },
   {
-   "offset": 1812480,
+   "offset": 1846016,
    "size": 33704
   },
   {
-   "offset": 1846272,
+   "offset": 1879808,
    "size": 22456
   },
   {
-   "offset": 1868800,
+   "offset": 1902336,
    "size": 16944
   },
   {
-   "offset": 1885952,
+   "offset": 1919488,
    "size": 10816
   },
   {
-   "offset": 1896960,
+   "offset": 1930496,
    "size": 79768
   },
   {
-   "offset": 1976832,
+   "offset": 2010368,
    "size": 9632
   },
   {
-   "offset": 1986560,
+   "offset": 2020096,
    "size": 46160
   },
   {
-   "offset": 2032896,
+   "offset": 2066432,
    "size": 16448
   },
   {
-   "offset": 2049536,
+   "offset": 2083072,
    "size": 10992
   },
   {
-   "offset": 2060544,
+   "offset": 2094080,
    "size": 18832
   },
   {
-   "offset": 2079488,
+   "offset": 2113024,
    "size": 69592
   },
   {
-   "offset": 2149120,
+   "offset": 2182656,
    "size": 19960
   },
   {
-   "offset": 2169088,
+   "offset": 2202624,
    "size": 36792
   },
   {
-   "offset": 2205952,
+   "offset": 2239488,
    "size": 63072
   },
   {
-   "offset": 2269184,
+   "offset": 2302720,
    "size": 30992
   }
  ],
@@ -636,7 +644,7 @@
     8
    ],
    "wg": 1,
-   "module": 56,
+   "module": 58,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -732,7 +740,7 @@
     4
    ],
    "wg": 64,
-   "module": 55,
+   "module": 57,
    "slm": 38912,
    "priv": 0,
    "spill": 0,
@@ -764,7 +772,7 @@
     4
    ],
    "wg": 16,
-   "module": 54,
+   "module": 56,
    "slm": 5120,
    "priv": 0,
    "spill": 0,
@@ -785,7 +793,7 @@
     4
    ],
    "wg": 16,
-   "module": 53,
+   "module": 55,
    "slm": 1024,
    "priv": 0,
    "spill": 0,
@@ -925,7 +933,7 @@
     8
    ],
    "wg": 16,
-   "module": 29,
+   "module": 31,
    "slm": 4096,
    "priv": 0,
    "spill": 0,
@@ -949,7 +957,7 @@
     8
    ],
    "wg": 16,
-   "module": 28,
+   "module": 30,
    "slm": 4096,
    "priv": 0,
    "spill": 0,
@@ -971,7 +979,7 @@
     4
    ],
    "wg": 64,
-   "module": 45,
+   "module": 47,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -992,7 +1000,7 @@
     4
    ],
    "wg": 64,
-   "module": 31,
+   "module": 33,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1016,7 +1024,7 @@
     8
    ],
    "wg": 64,
-   "module": 36,
+   "module": 38,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1043,7 +1051,7 @@
     4
    ],
    "wg": 32,
-   "module": 40,
+   "module": 42,
    "slm": 4096,
    "priv": 0,
    "spill": 0,
@@ -1065,7 +1073,7 @@
     4
    ],
    "wg": 128,
-   "module": 38,
+   "module": 40,
    "slm": 2048,
    "priv": 0,
    "spill": 0,
@@ -1085,7 +1093,7 @@
     4
    ],
    "wg": 64,
-   "module": 39,
+   "module": 41,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1109,7 +1117,7 @@
     4
    ],
    "wg": 64,
-   "module": 41,
+   "module": 43,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1135,7 +1143,7 @@
     4
    ],
    "wg": 64,
-   "module": 32,
+   "module": 34,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1157,7 +1165,7 @@
     4
    ],
    "wg": 256,
-   "module": 44,
+   "module": 46,
    "slm": 12320,
    "priv": 0,
    "spill": 0,
@@ -1177,7 +1185,7 @@
     8
    ],
    "wg": 64,
-   "module": 26,
+   "module": 28,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1201,7 +1209,7 @@
     4
    ],
    "wg": 256,
-   "module": 48,
+   "module": 50,
    "slm": 8192,
    "priv": 0,
    "spill": 0,
@@ -1223,7 +1231,7 @@
     4
    ],
    "wg": 64,
-   "module": 49,
+   "module": 51,
    "slm": 288,
    "priv": 0,
    "spill": 0,
@@ -1244,7 +1252,7 @@
     4
    ],
    "wg": 64,
-   "module": 50,
+   "module": 52,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1267,7 +1275,7 @@
     4
    ],
    "wg": 64,
-   "module": 51,
+   "module": 53,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1289,7 +1297,7 @@
     4
    ],
    "wg": 256,
-   "module": 52,
+   "module": 54,
    "slm": 22784,
    "priv": 0,
    "spill": 0,
@@ -1313,7 +1321,7 @@
     4
    ],
    "wg": 64,
-   "module": 34,
+   "module": 36,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1337,8 +1345,46 @@
     4
    ],
    "wg": 64,
-   "module": 33,
+   "module": 35,
    "slm": 0,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_argmax_bf16_blk": {
+   "symbol": "_ZTSN3niq18NiqArgmaxBf16BlockE",
+   "args": [
+    8,
+    8,
+    4,
+    4
+   ],
+   "wg": 256,
+   "module": 26,
+   "slm": 3072,
+   "priv": 0,
+   "spill": 0,
+   "req_wg": [
+    0,
+    0,
+    0
+   ]
+  },
+  "niq_argmax_bf16_red": {
+   "symbol": "_ZTSN3niq19NiqArgmaxBf16ReduceE",
+   "args": [
+    8,
+    8,
+    8,
+    4
+   ],
+   "wg": 128,
+   "module": 27,
+   "slm": 1536,
    "priv": 0,
    "spill": 0,
    "req_wg": [
@@ -1356,7 +1402,7 @@
     4
    ],
    "wg": 64,
-   "module": 47,
+   "module": 49,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1381,7 +1427,7 @@
     8
    ],
    "wg": 64,
-   "module": 35,
+   "module": 37,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1401,7 +1447,7 @@
     4
    ],
    "wg": 64,
-   "module": 30,
+   "module": 32,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1421,7 +1467,7 @@
     4
    ],
    "wg": 64,
-   "module": 27,
+   "module": 29,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1444,7 +1490,7 @@
     4
    ],
    "wg": 16,
-   "module": 37,
+   "module": 39,
    "slm": 0,
    "priv": 0,
    "spill": 0,
@@ -1478,7 +1524,7 @@
     4
    ],
    "wg": 16,
-   "module": 42,
+   "module": 44,
    "slm": 4096,
    "priv": 0,
    "spill": 0,
@@ -1501,7 +1547,7 @@
     4
    ],
    "wg": 32,
-   "module": 43,
+   "module": 45,
    "slm": 18432,
    "priv": 0,
    "spill": 0,
@@ -1532,7 +1578,7 @@
     4
    ],
    "wg": 4,
-   "module": 46,
+   "module": 48,
    "slm": 4096,
    "priv": 0,
    "spill": 0,

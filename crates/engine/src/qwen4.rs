@@ -120,6 +120,7 @@ pub struct Qwen4Model {
     pub(crate) mrope_dev: DevBuf,
     pub(crate) mrope_host: HostBuf,
     pub(crate) vit_cache: vit_cache::VitFeatureCache,
+    pub(crate) last_greedy: Vec<(u32, bool)>,
 }
 
 impl std::fmt::Debug for Qwen4Model {

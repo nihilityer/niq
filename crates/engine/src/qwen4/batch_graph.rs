@@ -1,6 +1,6 @@
 //! Batch decode 预录组件命令列表与动态句柄组装。
 
-use nihility_iq_ze::{ZeEvent, ZeEventPool, ZeList};
+use nihility_iq_ze::{KArg, ZeEvent, ZeEventPool, ZeList};
 
 use super::Qwen4Model;
 use super::model::gdn_index;
@@ -28,6 +28,7 @@ pub struct BatchDecodeGraph {
     post_cls: Vec<Vec<ZeList>>,
     moe_cls: Vec<Vec<ZeList>>,
     head_cls: Vec<ZeList>,
+    head_greedy_cls: Vec<ZeList>,
     pub stage_cls: Vec<ZeList>,
     pub route_ev: Vec<ZeEvent>,
     pub slots_ev: Vec<ZeEvent>,
@@ -170,6 +171,62 @@ impl BatchDecodeGraph {
             head_cls.push(hlist);
         }
 
+        let mut head_greedy_cls = Vec::with_capacity(max_batch);
+        for rows in 1..=max_batch {
+            let hlist = ctx.create_list(&model.queue)?;
+            model.hc_pre(
+                &hlist,
+                &model.weights.mixer,
+                model.bs.hc_bufs(),
+                rows,
+                false,
+                (model.bs.moe_out.addr(), model.bs.inj.addr()),
+            )?;
+            ops::gemv(
+                &hlist,
+                &model.kt,
+                model.weights.lm_head.addr(),
+                model.bs.x.addr(),
+                model.bs.logits.addr(),
+                VOCAB,
+                HIDDEN,
+                rows,
+            )?;
+            hlist.barrier()?;
+            model.kt.launch(
+                &hlist,
+                "niq_argmax_bf16_blk",
+                to_u32(rows * ARGMAX_BLOCKS, "argmax blk grid 溢出")?,
+                &[
+                    KArg::Ptr(model.bs.logits.addr()),
+                    KArg::Ptr(model.bs.argmax_partials.addr()),
+                    KArg::I32(to_i32(VOCAB)?),
+                    KArg::I32(to_i32(ARGMAX_BLOCKS)?),
+                ],
+            )?;
+            hlist.barrier()?;
+            model.kt.launch(
+                &hlist,
+                "niq_argmax_bf16_red",
+                to_u32(rows, "argmax red grid 溢出")?,
+                &[
+                    KArg::Ptr(model.bs.argmax_partials.addr()),
+                    KArg::Ptr(model.bs.argmax_ids.addr()),
+                    KArg::Ptr(model.bs.argmax_flags.addr()),
+                    KArg::I32(to_i32(ARGMAX_BLOCKS)?),
+                ],
+            )?;
+            hlist.copy(
+                model.h_logits.addr(),
+                model.bs.logits.addr(),
+                rows * VOCAB * 2,
+            )?;
+            hlist.barrier()?;
+            head_ev.signal(&hlist)?;
+            hlist.close()?;
+            head_greedy_cls.push(hlist);
+        }
+
         let mut stage_cls = Vec::with_capacity(n_layers);
         for _ in 0..n_layers {
             let cl = ctx.create_list(&model.ecache.copy_queue)?;
@@ -188,6 +245,7 @@ impl BatchDecodeGraph {
             post_cls,
             moe_cls,
             head_cls,
+            head_greedy_cls,
             stage_cls,
             route_ev,
             slots_ev,
@@ -212,7 +270,12 @@ impl BatchDecodeGraph {
         Ok(())
     }
 
-    pub fn token_handles(&self, positions: &[usize], block_topk: usize) -> Vec<usize> {
+    pub fn token_handles(
+        &self,
+        positions: &[usize],
+        block_topk: usize,
+        all_greedy: bool,
+    ) -> Vec<usize> {
         let b = positions.len();
         let mut handles = Vec::with_capacity(b * 6 * 40);
         handles.push(self.embed_cl.raw_handle());
@@ -240,7 +303,12 @@ impl BatchDecodeGraph {
             handles.push(self.post_cls[b - 1][l].raw_handle());
             handles.push(self.moe_cls[b - 1][l].raw_handle());
         }
-        handles.push(self.head_cls[b - 1].raw_handle());
+        let head = if all_greedy {
+            &self.head_greedy_cls[b - 1]
+        } else {
+            &self.head_cls[b - 1]
+        };
+        handles.push(head.raw_handle());
         handles
     }
 }

@@ -122,6 +122,8 @@ def main():
         ("niq_vis_sdpa", "NiqVisSdpa", [8, 8, 4, 4, 4, 4, 4], 256),
         ("niq_moe_bgu_int6", "NiqMoeBatchGuInt6", [8] * 5 + [4] * 4, 64),
         ("niq_moe_bdn_int6", "NiqMoeBatchDownInt6", [8] * 5 + [4] * 4, 64),
+        ("niq_argmax_bf16_blk", "NiqArgmaxBf16Block", [8, 8, 4, 4], 256),
+        ("niq_argmax_bf16_red", "NiqArgmaxBf16Reduce", [8, 8, 8, 4], 128),
         ("niq_swiglu", "NiqSwiglu", [8, 8, 4, 4], 64),
         ("niq_moe_red", "NiqMoeGatherReduce", [8] * 4 + [4] * 4 + [8] * 2, 64),
         ("niq_hc_down_epi", "NiqHcDownEpilogue", [8, 8, 8, 4, 4], 64),

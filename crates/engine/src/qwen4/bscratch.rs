@@ -43,6 +43,9 @@ pub struct BScratch {
     pub moe_ids: DevBuf,
     pub logits: DevBuf,
     pub moe_bplan: HostBuf,
+    pub argmax_partials: DevBuf,
+    pub argmax_ids: HostBuf,
+    pub argmax_flags: HostBuf,
 }
 
 impl BScratch {
@@ -90,6 +93,9 @@ impl BScratch {
             moe_ids: f(batch * TOP_K)?,
             logits: b(batch * VOCAB)?,
             moe_bplan: ctx.alloc_host(N_LAYERS * MOE_BPLAN_WORDS * 4)?,
+            argmax_partials: ctx.alloc_device(batch * ARGMAX_BLOCKS * 16)?,
+            argmax_ids: ctx.alloc_host(batch * 4)?,
+            argmax_flags: ctx.alloc_host(batch * 4)?,
         })
     }
 

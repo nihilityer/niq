@@ -140,8 +140,10 @@ impl Qwen4Model {
         if want_logits {
             let logits = self.logits_row_to_f32(0)?;
             self.slot_meta[slot].last_logits = Some(logits);
+            self.slot_meta[slot].logits_fresh = true;
         } else {
             self.slot_meta[slot].last_logits = None;
+            self.slot_meta[slot].logits_fresh = false;
         }
         Ok(())
     }

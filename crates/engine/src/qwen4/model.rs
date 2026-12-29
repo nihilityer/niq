@@ -179,6 +179,7 @@ impl Qwen4Model {
             mrope_dev,
             mrope_host,
             vit_cache: super::vit_cache::VitFeatureCache::new(512 * 1024 * 1024, 64),
+            last_greedy: vec![(0, true); max_batch],
         };
         model.block_topk = (usize::try_from(model.cfg.indexer_top_k).unwrap_or(2048)) / BLOCK_SIZE;
         model.imm.zero(model.d_ctrl.addr(), model.d_ctrl.size())?;
