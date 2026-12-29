@@ -94,7 +94,6 @@ pub struct SlotStorage {
     gdn_s: DevBuf,
     gdn_cs: DevBuf,
     ple_conv: DevBuf,
-    swap_tmp: DevBuf,
     gdn_s_slot_bytes: usize,
     gdn_cs_slot_bytes: usize,
     max_batch: usize,
@@ -107,13 +106,10 @@ impl SlotStorage {
         let gdn_s = ctx.alloc_device(max_batch * gdn_s_slot_bytes)?;
         let gdn_cs = ctx.alloc_device(max_batch * gdn_cs_slot_bytes)?;
         let ple_conv = ctx.alloc_device(max_batch * PLE_CONV_BYTES)?;
-        let tmp_bytes = gdn_s_slot_bytes.max(gdn_cs_slot_bytes).max(PLE_CONV_BYTES);
-        let swap_tmp = ctx.alloc_device(tmp_bytes)?;
         Ok(Self {
             gdn_s,
             gdn_cs,
             ple_conv,
-            swap_tmp,
             gdn_s_slot_bytes,
             gdn_cs_slot_bytes,
             max_batch,
@@ -147,28 +143,6 @@ impl SlotStorage {
         imm.zero(self.gdn_s_slot_addr(slot), self.gdn_s_slot_bytes)?;
         imm.zero(self.gdn_cs_slot_addr(slot), self.gdn_cs_slot_bytes)?;
         imm.zero(self.ple_conv_addr(slot), PLE_CONV_BYTES)?;
-        imm.exec_sync()?;
-        Ok(())
-    }
-
-    pub fn swap_slots(&self, a: usize, b: usize, imm: &ZeList) -> Result<(), EngineError> {
-        if a == b {
-            return Ok(());
-        }
-        if a >= self.max_batch || b >= self.max_batch {
-            return Err(EngineError::new("交换槽位索引越界"));
-        }
-        for (base, stride) in [
-            (self.gdn_s.addr(), self.gdn_s_slot_bytes),
-            (self.gdn_cs.addr(), self.gdn_cs_slot_bytes),
-            (self.ple_conv.addr(), PLE_CONV_BYTES),
-        ] {
-            let aa = base + a * stride;
-            let bb = base + b * stride;
-            imm.copy(self.swap_tmp.addr(), aa, stride)?;
-            imm.copy(aa, bb, stride)?;
-            imm.copy(bb, self.swap_tmp.addr(), stride)?;
-        }
         imm.exec_sync()?;
         Ok(())
     }

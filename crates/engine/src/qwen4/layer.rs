@@ -121,7 +121,8 @@ impl Qwen4Model {
             .ok_or_else(|| EngineError::new("批解码图未初始化"))?;
         let t0 = Instant::now();
         bgraph.begin_token_reset()?;
-        let handles = bgraph.token_handles(&positions, self.block_topk, all_greedy);
+        let handles =
+            bgraph.token_handles(&positions, self.block_topk, all_greedy, &self.phys_slot);
         self.queue.execute_handles(&handles)?;
 
         let mut total_hits = 0usize;
@@ -268,8 +269,11 @@ impl Qwen4Model {
     }
 
     pub(crate) fn swap_slots(&mut self, a: usize, b: usize) -> Result<(), EngineError> {
-        self.slots_buf.swap_slots(a, b, &self.imm)?;
+        if a >= self.slot_meta.len() || b >= self.slot_meta.len() {
+            return Err(EngineError::new("交换槽位索引越界"));
+        }
         self.slot_meta.swap(a, b);
+        self.phys_slot.swap(a, b);
         self.slot_meta[a].logits_fresh = false;
         self.slot_meta[b].logits_fresh = false;
         Ok(())
@@ -279,7 +283,7 @@ impl Qwen4Model {
         self.kv_pool.release_slot_pages(&mut self.slot_meta[slot])?;
         self.slot_meta[slot].clear_runtime();
         self.slot_meta[slot].page_ids.clear();
-        self.slots_buf.clear_slot(slot, &self.imm)?;
+        self.slots_buf.clear_slot(self.phys_slot[slot], &self.imm)?;
         self.kv_pool.upload_ptable(&self.slot_meta, &self.imm)?;
         Ok(())
     }

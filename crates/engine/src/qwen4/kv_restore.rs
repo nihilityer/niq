@@ -307,19 +307,19 @@ impl Qwen4Model {
             &plan.file,
             layout.gdn_s_off,
             GDN_LAYERS * GDN_S_LAYER_BYTES,
-            self.slots_buf.gdn_s_slot_addr(slot),
+            self.slots_buf.gdn_s_slot_addr(self.phys_slot[slot]),
         )?;
         self.read_into_dev(
             &plan.file,
             layout.gdn_cs_off,
             GDN_LAYERS * GDN_CS_LAYER_BYTES,
-            self.slots_buf.gdn_cs_slot_addr(slot),
+            self.slots_buf.gdn_cs_slot_addr(self.phys_slot[slot]),
         )?;
         self.read_into_dev(
             &plan.file,
             layout.ple_conv_off,
             PLE_CONV_BYTES,
-            self.slots_buf.ple_conv_addr(slot),
+            self.slots_buf.ple_conv_addr(self.phys_slot[slot]),
         )?;
         let mut lbuf = vec![0u8; VOCAB * 4];
         read_at_exact(
@@ -398,19 +398,19 @@ impl Qwen4Model {
             &m.file,
             layout.gdn_s_off,
             GDN_LAYERS * GDN_S_LAYER_BYTES,
-            self.slots_buf.gdn_s_slot_addr(slot),
+            self.slots_buf.gdn_s_slot_addr(self.phys_slot[slot]),
         )?;
         self.read_into_dev(
             &m.file,
             layout.gdn_cs_off,
             GDN_LAYERS * GDN_CS_LAYER_BYTES,
-            self.slots_buf.gdn_cs_slot_addr(slot),
+            self.slots_buf.gdn_cs_slot_addr(self.phys_slot[slot]),
         )?;
         self.read_into_dev(
             &m.file,
             layout.ple_conv_off,
             PLE_CONV_BYTES,
-            self.slots_buf.ple_conv_addr(slot),
+            self.slots_buf.ple_conv_addr(self.phys_slot[slot]),
         )?;
         let mut lbuf = vec![0u8; VOCAB * 4];
         read_at_exact(

@@ -125,15 +125,19 @@ impl Qwen4Model {
         store.write_chunk(bytemuck::cast_slice(history).to_vec())?;
         self.send_dev_section(
             store,
-            self.slots_buf.gdn_s_slot_addr(slot),
+            self.slots_buf.gdn_s_slot_addr(self.phys_slot[slot]),
             GDN_LAYERS * GDN_S_LAYER_BYTES,
         )?;
         self.send_dev_section(
             store,
-            self.slots_buf.gdn_cs_slot_addr(slot),
+            self.slots_buf.gdn_cs_slot_addr(self.phys_slot[slot]),
             GDN_LAYERS * GDN_CS_LAYER_BYTES,
         )?;
-        self.send_dev_section(store, self.slots_buf.ple_conv_addr(slot), PLE_CONV_BYTES)?;
+        self.send_dev_section(
+            store,
+            self.slots_buf.ple_conv_addr(self.phys_slot[slot]),
+            PLE_CONV_BYTES,
+        )?;
         store.write_chunk(bytemuck::cast_slice(logits).to_vec())?;
 
         if kind != 0 {

@@ -194,9 +194,9 @@ impl Qwen4Model {
 
         let ple_layer = self.cfg.ple_layer.unwrap_or(1);
         let ptable_addr = self.kv_pool.ptable_row_addr(slot);
-        let gdn_s_base = self.slots_buf.gdn_s_slot_addr(slot);
-        let gdn_cs_base = self.slots_buf.gdn_cs_slot_addr(slot);
-        let ple_conv_slot = self.slots_buf.ple_conv_addr(slot);
+        let gdn_s_base = self.slots_buf.gdn_s_slot_addr(self.phys_slot[slot]);
+        let gdn_cs_base = self.slots_buf.gdn_cs_slot_addr(self.phys_slot[slot]);
+        let ple_conv_slot = self.slots_buf.ple_conv_addr(self.phys_slot[slot]);
 
         for l in 0..self.cfg.n_layer {
             if l == ple_layer {

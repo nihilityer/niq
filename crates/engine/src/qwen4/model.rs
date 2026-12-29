@@ -180,6 +180,7 @@ impl Qwen4Model {
             mrope_host,
             vit_cache: super::vit_cache::VitFeatureCache::new(512 * 1024 * 1024, 64),
             last_greedy: vec![(0, true); max_batch],
+            phys_slot: (0..max_batch).collect(),
         };
         model.block_topk = (usize::try_from(model.cfg.indexer_top_k).unwrap_or(2048)) / BLOCK_SIZE;
         model.imm.zero(model.d_ctrl.addr(), model.d_ctrl.size())?;
@@ -240,6 +241,9 @@ impl Qwen4Model {
             self.kv_pool.release_slot_pages(m)?;
             m.clear_runtime();
             m.page_ids.clear();
+        }
+        for (i, v) in self.phys_slot.iter_mut().enumerate() {
+            *v = i;
         }
         self.slots_buf.clear_all(&self.imm)?;
         self.kv_pool.upload_ptable(&self.slot_meta, &self.imm)?;
