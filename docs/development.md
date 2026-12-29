@@ -23,7 +23,7 @@ python3 tools/ze_kernels/pack_kernels.py
 
 `pack_kernels.py` 会将打包后的内核写入 `crates/kernels/assets/qwen4/` 并生成 `manifest.json`，下次 `cargo build` 会自动内嵌。
 
-- 内嵌 57 个 DG2 内核。分页 QSA 内核源码在 `tools/ze_kernels/niq_paged_kernels.hpp`（SYCL：分页块搬运 `NiqKvPageXfer` 等）与 `tools/ze_kernels/niq_paged_esimd.hpp`（ESIMD：分页压缩 K 打分与分页 prefill SDPA）。`niq_qsa_pre_prep` 与 `niq_qsa_idx_pre` 同时服务 prefill 与逐行 decode（读取 `ctrl` 逻辑位置并查 `ptable` 页表）。INT6 路由 MoE 内核 `NiqMoeGuInt6` / `NiqMoeDownInt6` 及视觉塔自定义内核位于 `tools/ze_kernels/niq_kernels.hpp`。
+- 内嵌 59 个 DG2 内核。分页 QSA 内核源码在 `tools/ze_kernels/niq_paged_kernels.hpp`（SYCL：分页块搬运 `NiqKvPageXfer` 等）与 `tools/ze_kernels/niq_paged_esimd.hpp`（ESIMD：分页压缩 K 打分与分页 prefill SDPA）。`niq_qsa_pre_prep` 与 `niq_qsa_idx_pre` 同时服务 prefill 与逐行 decode（读取 `ctrl` 逻辑位置并查 `ptable` 页表）。批解码并集 INT6 MoE GEMV 内核 `NiqMoeBatchGuInt6` / `NiqMoeBatchDownInt6` 与两阶段贪心 argmax 内核 `NiqArgmaxBf16Block` / `NiqArgmaxBf16Reduce` 位于 `tools/ze_kernels/niq_decode_kernels.hpp`；视觉塔自定义内核与其余 `niq` 内核位于 `tools/ze_kernels/niq_kernels.hpp`。
 - 重导出路径要求：`ONEAPI_ROOT` 含 `opt/intel/oneapi/compiler/latest` 与 `l0dev`，`AUREX_BUILD` 指向含 `libaurex.a`（dg2 AOT）的构建目录；`WORK` 建议设为 `target/ze_kernels`（已 git 忽略）。
 - `pack_kernels.py` 通过 `zeKernelGetProperties` 校验每个内核的 L0 参数个数与 `args` 长度一致；若某结构体字段未在内核体引用而被 IGC 死参数消除，需删除该字段或在核函数中引用，保持 ABI 与清单一致。
 

@@ -20,6 +20,22 @@
 - 专家槽替换由纯 LRU 改为每 64 token 频率分减半衰减的 LFU（同分按 LRU 决胜），总显存安全预算由 14.6 GB 提至 15.5 GB，`--max-batch 4` 下专家槽由约 41 增至约 50 槽/层，`--max-batch 1` 由 58 增至约 68 槽/层。
 - 同硬件 `serve --max-batch 4 --kv-cache-gb 0` 下对 4 条不同领域真实问题做冷跑对照：单流 decode 由 21.6–25.4 tok/s 提升至 28.4–32.8 tok/s。
 
+## 不改数值精度的执行优化实测（同脚本冷跑前后对照，`--ctx 40960`）
+
+全程保持 BF16 主干/KV、group-64 INT6 专家与 F32 GDN 状态精度不变。验证方式：贪心输出（短文本、约 8k token 长上下文、图像、前缀复用）、固定 seed 非贪心输出与改动前逐字节一致；4 路并发算术请求全对；并发槽位紧凑交换与流式断连取消 churn 后及 SSD 快照跨重启恢复后贪心输出仍逐字节一致。
+
+| 场景（`niq bench`） | 改动前 | 改动后 | 变化 |
+|---|---:|---:|---:|
+| 单流 `--pp 4096 --tg 256 --batch 1` decode | 40.70 tok/s | 41.43 tok/s | +1.8% |
+| 单流 `--pp 8192 --tg 64 --batch 1` prefill / decode | 2,640 / 35.81 tok/s | 2,747 / 37.51 tok/s | +4.0% / +4.8% |
+| 单流 `--pp 32768 --tg 64 --batch 1` prefill / decode | 2,630 / 35.66 tok/s | 2,727 / 37.23 tok/s | +3.7% / +4.4% |
+| 批解码 `--batch 2` 聚合 decode（单流等效） | 59.37（29.68）tok/s | 61.93（30.97）tok/s | +4.3% |
+| 批解码 `--batch 4` 聚合 decode（单流等效） | 81.53（20.38）tok/s | 88.76（22.19）tok/s | +8.9% |
+
+- 解码侧：页表 `h_ptable` 随预录 `embed_cl` 上载（去掉每 token 一次独立同步上传）；81 个 decode 事件合并为一次队列同步后批量重置；81 次 `reset_host` 与 stage 列表重置合并；PLE 单行读取去掉每 token OS 线程创建与临时 Vec 分配；模型分片加载完成后设置 `POSIX_FADV_RANDOM` 减少 20.8 GB PLE 表随机 `pread` 预读放大；采样全词表有限性检查从 3 次减为 1 次并复用索引缓冲（消除非贪心每步约 2 MB mmap/munmap）；纯贪心批改由 GPU 两阶段 argmax 内核直接给出 token ID 与非有限标记（`lm_head` 仍为原 BF16 GEMV）。
+- 专家并集 INT6 内核：decode 按本批去重专家并集发射 1 次 GU + 1 次 down GEMV（替代每行各一次），内核复用完全相同的点积累加与 subgroup 归约结构保证 `h`/`down_acc` 逐位一致；`batch=2/4` 各多出约 1 个专家槽/层（B=2 约 51→52，B=4 约 50→51）。
+- 槽位映射：逻辑槽位经 `phys_slot` 映射到物理 GDN/PLE 状态槽，槽位紧凑交换只改映射不做约 66 MB 循环状态 D2D 拷贝与同步，并省去约 63 MB 的 `swap_tmp` 显存占用。
+
 ## 前缀缓存加速（`serve --max-batch 4 --prefill-chunk 4096`）
 
 | 场景 | 复用 token | Prefill 耗时 | 端到端墙钟 |
